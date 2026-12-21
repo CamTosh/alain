@@ -320,3 +320,45 @@ fn context_auto_detects_only_the_requested_comparison_and_leaves_tests_out() {
     let response = repo.context(&index, &request).unwrap();
     assert!(response.items.iter().all(|item| !item.is_test));
 }
+
+#[test]
+fn file_rename_is_reported_and_keeps_the_moved_file_in_context() {
+    let temp = init_repo();
+    let root = temp.path();
+    git(root, &["mv", "src/retry.ts", "src/retry_moved.ts"]);
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let changes = repo
+        .changed(&RevisionSpec::Worktree)
+        .expect("git move should be readable");
+    assert_eq!(changes.file_count, 1);
+    assert!(changes.files.iter().any(|file| {
+        file.change == "rename"
+            && file.path == "src/retry_moved.ts"
+            && file.old_path.as_deref() == Some("src/retry.ts")
+    }));
+
+    let request = ContextRequest {
+        task: "retry payment".into(),
+        revision: Some(RevisionSpec::Worktree),
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert_eq!(response.coverage.changed_files_in_index, 1);
+    let moved = response
+        .items
+        .iter()
+        .find(|item| item.path == "src/retry_moved.ts" && item.symbol.is_none())
+        .expect("a moved file with unchanged declarations should still be surfaced");
+    assert!(moved.is_changed);
+    assert!(
+        moved.reasons.iter().any(|reason| reason.contains("rename")),
+        "{:?}",
+        moved.reasons
+    );
+    assert!(!moved
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("no parsed declaration")));
+}

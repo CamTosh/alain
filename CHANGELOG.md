@@ -21,6 +21,9 @@
 - Fixed changed-file accounting for ordinary edits: the changed summary and
   coverage now list every file from git's `--name-status`, not only cdiff's
   add/delete/rename rows. A one-file modification now reports one file.
+- File moves and renames are preserved through the change summary and context
+  pack, including a moved file whose declarations did not change. Added a test
+  for the rename path and corrected its changed-file reason.
 
 ## v0.1.0 — 2026-12-21
 

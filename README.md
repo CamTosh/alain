@@ -157,7 +157,10 @@ revision.
 - **Callers and tests**: code references to changed declarations, grouped into
   enclosing declarations, with test files separated.
 - **Task matches**: declaration names and paths matching the task terms.
-- **File-level snippets** for changed files with no parsed declaration.
+- **File-level snippets** for changed files with no changed declaration.
+- **Moves and renames**: git rename detection and cdiff's file moves are kept.
+  A renamed file with unchanged declarations is still surfaced as a changed
+  file, with `old_path` → `path` and reason `changed file (rename)`.
 - **Reasons** on every item and an **estimated token cost** on every item.
 - **Determinism**: for a fixed index, task, revision, diff and budget, the
   response is byte-for-byte stable (no timestamps in responses).

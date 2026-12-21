@@ -845,13 +845,19 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
             .and_then(|ranges| ranges.first())
             .map(|(start, _)| *start)
             .unwrap_or(1);
-        let mut candidate = Candidate::for_file(
-            index,
-            file_id,
-            anchor,
-            700,
-            "changed file (no parsed declaration)".to_string(),
-        );
+        let file_change = change
+            .summary
+            .files
+            .iter()
+            .find(|file| file.path == *path)
+            .map(|file| file.change.as_str())
+            .unwrap_or("modify");
+        let reason = if index.symbols_in_file(file_id).next().is_some() {
+            format!("changed file ({file_change})")
+        } else {
+            "changed file (no parsed declaration)".to_string()
+        };
+        let mut candidate = Candidate::for_file(index, file_id, anchor, 700, reason);
         if let Some(candidate) = candidate.as_mut() {
             candidate.is_changed = true;
         }
