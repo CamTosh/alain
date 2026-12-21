@@ -8,7 +8,7 @@ generator. This page records the v0.1 baseline.
 - Apple M1 Pro, 10 cores, 32 GB, macOS 26.5.2.
 - Release build (`cargo build --release -p prost-cli`).
 - Warm in-memory index for the query rows.
-- 2026-12-21.
+- 2026-12-22.
 
 ## Synthetic corpus
 
@@ -22,27 +22,46 @@ generator. This page records the v0.1 baseline.
 
 | Measurement | Result |
 |---|---:|
-| Cold index build (no cache write) | 1,160 ms |
+| Cold index build (no cache write) | 1,260 ms |
 | Search, exact name | 0.001 ms p50 |
-| Refs | 0.161 ms p50 |
-| Context, task-only | 7.93 ms p50 |
-| Context, task-only | 8.09 ms p95 |
+| Refs | 0.136 ms p50 |
+| Context, task-only | 1.25 ms p50 |
+| Context, task-only | 3.08 ms p95 |
 
 The engine targets were index 1M LOC < 10 s, search < 1 ms, refs < 5 ms and
 context < 10 ms. The task-only micro numbers meet them on this corpus. A
 diff-aware context request adds git + cdiff work and is not represented by this
 row; do not quote it as the diff-aware number.
 
+## Thread scaling
+
+Measured with `prost --threads N bench --repo /tmp/prost-1m ...`, one run per
+thread count on the M1 Pro. Cold indexing and task-only context are p50 of the
+timed context samples.
+
+| Threads | Cold index | Context p50 |
+|---:|---:|---:|
+| 1 | 7,897 ms | 8.06 ms |
+| 2 | 4,557 ms | 4.04 ms |
+| 4 | 2,414 ms | 2.27 ms |
+| 8 | 1,521 ms | 1.28 ms |
+| 10 | 1,225 ms | 1.33 ms |
+
+Indexing is file-sharded: each worker reads and parses a file, then a second
+parallel pass scans identifiers against the global name table. Context task
+matching and history search use fixed-size shards and local top-K merges; the
+merge is deterministic. Above ten threads the machine has no more cores to give.
+
 ## Prost repository
 
-At v0.1 (198 files, 3,340 declarations, 44,316 references):
+At v0.1 (204 files, 3,525 declarations, 48,541 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 77 ms |
-| Search, exact name | 0.013 ms p50 |
-| Refs | 0.853 ms p50 |
-| Context, task-only | 1.01 ms p50 |
+| Cold index | 108 ms |
+| Search, exact name | 0.014 ms p50 |
+| Refs | 0.887 ms p50 |
+| Context, task-only | 1.10 ms p50 |
 
 ## Reproduce
 

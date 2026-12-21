@@ -33,6 +33,11 @@
   diffs remain on demand through cdiff.
 - Added MCP `history_status` and `history_search` tools (read the history index;
   building it stays an explicit CLI action).
+- Added explicit thread control (`--threads N`) and sharded query work:
+  declaration task matching and history search use fixed-size shards with
+  deterministic local top-K merges. File-level parse and reference scans remain
+  parallel. On the 1M-line corpus, cold indexing scales from ~7.9 s on one
+  thread to ~1.23 s on ten.
 
 ## v0.1.0 — 2026-12-21
 

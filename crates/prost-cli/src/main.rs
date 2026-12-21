@@ -30,6 +30,10 @@ const MAX_INLINE_DIFF_BYTES: usize = 8 * 1024 * 1024;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Worker threads for parsing, scanning, ranking and history search
+    /// (default: available cores).
+    #[arg(long, global = true, value_name = "N")]
+    threads: Option<usize>,
 }
 
 #[derive(Subcommand)]
@@ -347,6 +351,19 @@ enum McpCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(threads) = cli.threads {
+        if threads == 0 {
+            eprintln!("error: --threads must be at least 1");
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()
+        {
+            eprintln!("error: could not configure {threads} worker threads: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

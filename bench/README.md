@@ -25,6 +25,10 @@ Generate the deterministic ~1M-line corpus:
 python3 bench/generate_synthetic.py /tmp/prost-1m 1000
 ./target/release/prost bench --repo /tmp/prost-1m --iterations 10 \
   --query computeScore_500_1 --task "update computeScore_500_1" --json
+
+# thread scaling
+./target/release/prost --threads 4 bench --repo /tmp/prost-1m --iterations 10 \
+  --query computeScore_500_1 --task "update computeScore_500_1" --json
 ```
 
 ## Macro and quality (next gate, v0.2)

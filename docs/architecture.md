@@ -130,6 +130,27 @@ revision, diff, include_tests setting and budget, the JSON is byte-for-byte
 reproducible. The index itself is reproducible apart from `built_unix_ms`,
 `build_ms` and source mtime, which are metadata.
 
+## Concurrency and shards
+
+- **Index build:** files are independent work items. Reading, tree-sitter
+  parsing and reference scanning run in Rayon thread pools; results are sorted
+  by file id, so thread scheduling cannot change the index. The global name
+  table is built between the parse pass and the reference pass.
+- **Task matching:** declarations are cut into 1,024-symbol shards. Each shard
+  emits only its local top-K source and fallback test matches; the union is
+  sorted globally. The local top-K property makes the merge exact.
+- **History search:** commits and PRs are processed in 1,024-item shards with
+  local top-K and match counts, then merged deterministically.
+- **Threads:** `--threads N` sets a global Rayon pool before any query work.
+  The default is the available thread count. Exact declaration search remains a
+  hash-map lookup and is not sharded.
+- **Persistence:** the current-tree and history indexes are each one local
+  bincode file. Sharding is computational, not distributed across machines or
+  files.
+- **MCP:** the stdio request loop is sequential, while each request's parsing,
+  ranking and sharded query work uses the same worker pool. A request is never
+  allowed to observe a half-updated current-tree index.
+
 ## Protocol surfaces
 
 - **CLI** (`prost ... --format text|json|toon`) and **MCP** (`prost mcp serve`)

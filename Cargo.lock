@@ -425,6 +425,7 @@ dependencies = [
  "clap",
  "prost-core",
  "prost-engine",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",

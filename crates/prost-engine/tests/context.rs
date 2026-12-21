@@ -362,3 +362,42 @@ fn file_rename_is_reported_and_keeps_the_moved_file_in_context() {
         .iter()
         .any(|reason| reason.contains("no parsed declaration")));
 }
+
+#[test]
+fn sharded_task_matching_is_deterministic_for_large_indexes() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "parallel@example.test"]);
+    git(root, &["config", "user.name", "Parallel Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    let mut source = String::new();
+    for index in 0..5_000 {
+        source.push_str(&format!(
+            "export function handle_{index}(value: number) {{ return value + {index}; }}\n"
+        ));
+    }
+    write(root, "src/many.ts", &source);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "many declarations"]);
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    assert!(
+        index.symbols.len() >= 4_096,
+        "the sharded path needs at least one full shard, got {}",
+        index.symbols.len()
+    );
+    let request = ContextRequest {
+        task: "handle".into(),
+        max_items: 8,
+        ..ContextRequest::default()
+    };
+    let first = repo.context(&index, &request).unwrap();
+    let second = repo.context(&index, &request).unwrap();
+    assert!(!first.items.is_empty());
+    assert_eq!(
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+}

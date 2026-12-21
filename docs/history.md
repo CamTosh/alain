@@ -88,7 +88,9 @@ to commits and PRs; `0` means unlimited. Every hit carries a score and the
 complete commit or PR object.
 
 Search is deterministic: score descending, then commit date descending (or PR
-update date), then a stable tiebreaker.
+update date), then a stable tiebreaker. Large commit/PR sets are split into
+shards with local top-K results that are merged deterministically; `--threads N`
+controls the worker pool.
 
 ## Storage and privacy
 

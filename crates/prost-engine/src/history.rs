@@ -21,6 +21,7 @@ use prost_core::{
     HistoryCommit, HistoryCommitHit, HistoryFileChange, HistoryIndex, HistoryPullRequest,
     HistoryPullRequestHit, HistoryRef, HistorySearchResponse,
 };
+use rayon::prelude::*;
 
 use crate::config::{HISTORY_FILE, INDEX_DIR};
 use crate::git;
@@ -532,105 +533,174 @@ fn score_files(files: &[HistoryFileChange], query_lower: &str, terms: &[String])
     best
 }
 
-/// Search commit subjects/bodies/authors/files and PR metadata.
-pub fn search(index: &HistoryIndex, query: &str, limit: usize) -> HistorySearchResponse {
-    let terms = search_terms(query);
-    let query_lower = query.trim().to_ascii_lowercase();
-    let unlimited = limit == 0;
-
-    let mut commit_hits: Vec<HistoryCommitHit> = Vec::new();
-    let mut total_commits = 0usize;
-    for commit in &index.commits {
-        let score = if query_lower.is_empty() {
-            0
-        } else {
-            score_text(&commit.subject.to_ascii_lowercase(), &query_lower, &terms)
-                + score_text(&commit.body.to_ascii_lowercase(), &query_lower, &terms) / 2
-                + score_text(
-                    &commit.author_name.to_ascii_lowercase(),
-                    &query_lower,
-                    &terms,
-                ) / 3
-                + score_files(&commit.files, &query_lower, &terms)
-                + score_text(
-                    &commit.refs.join(" ").to_ascii_lowercase(),
-                    &query_lower,
-                    &terms,
-                ) / 2
-        };
-        if !query_lower.is_empty() && score == 0 {
-            continue;
-        }
-        total_commits += 1;
-        commit_hits.push(HistoryCommitHit {
-            score,
-            commit: commit.clone(),
-        });
+fn score_commit(commit: &HistoryCommit, query_lower: &str, terms: &[String]) -> Option<u32> {
+    let score = score_text(&commit.subject.to_ascii_lowercase(), query_lower, terms)
+        + score_text(&commit.body.to_ascii_lowercase(), query_lower, terms) / 2
+        + score_text(&commit.author_name.to_ascii_lowercase(), query_lower, terms) / 3
+        + score_files(&commit.files, query_lower, terms)
+        + score_text(
+            &commit.refs.join(" ").to_ascii_lowercase(),
+            query_lower,
+            terms,
+        ) / 2;
+    if !query_lower.is_empty() && score == 0 {
+        None
+    } else {
+        Some(score)
     }
-    commit_hits.sort_by(|left, right| {
+}
+
+fn sort_commit_hits(hits: &mut [HistoryCommitHit]) {
+    hits.sort_by(|left, right| {
         right
             .score
             .cmp(&left.score)
             .then_with(|| right.commit.committed_at.cmp(&left.commit.committed_at))
             .then_with(|| left.commit.oid.cmp(&right.commit.oid))
     });
+}
 
-    let mut pr_hits: Vec<HistoryPullRequestHit> = Vec::new();
-    let mut total_prs = 0usize;
-    for pr in &index.prs {
-        let score = if query_lower.is_empty() {
-            0
-        } else {
-            let mut score = 0;
-            if let Some(title) = &pr.title {
-                score += score_text(&title.to_ascii_lowercase(), &query_lower, &terms);
-            }
-            if let Some(body) = &pr.body {
-                score += score_text(&body.to_ascii_lowercase(), &query_lower, &terms) / 4;
-            }
-            if let Some(author) = &pr.author {
-                score += score_text(&author.to_ascii_lowercase(), &query_lower, &terms) / 3;
-            }
-            if let Some(head) = &pr.head_ref {
-                score += score_text(&head.to_ascii_lowercase(), &query_lower, &terms) / 2;
-            }
-            if let Some(base) = &pr.base_ref {
-                score += score_text(&base.to_ascii_lowercase(), &query_lower, &terms) / 2;
-            }
-            if let Some(state) = &pr.state {
-                score += score_text(&state.to_ascii_lowercase(), &query_lower, &terms) / 2;
-            }
-            score
-        };
-        if !query_lower.is_empty() && score == 0 {
-            continue;
-        }
-        total_prs += 1;
-        pr_hits.push(HistoryPullRequestHit {
-            score,
-            pr: pr.clone(),
-        });
+fn score_pr(pr: &HistoryPullRequest, query_lower: &str, terms: &[String]) -> Option<u32> {
+    let mut score = 0;
+    if let Some(title) = &pr.title {
+        score += score_text(&title.to_ascii_lowercase(), query_lower, terms);
     }
-    pr_hits.sort_by(|left, right| {
+    if let Some(body) = &pr.body {
+        score += score_text(&body.to_ascii_lowercase(), query_lower, terms) / 4;
+    }
+    if let Some(author) = &pr.author {
+        score += score_text(&author.to_ascii_lowercase(), query_lower, terms) / 3;
+    }
+    if let Some(head) = &pr.head_ref {
+        score += score_text(&head.to_ascii_lowercase(), query_lower, terms) / 2;
+    }
+    if let Some(base) = &pr.base_ref {
+        score += score_text(&base.to_ascii_lowercase(), query_lower, terms) / 2;
+    }
+    if let Some(state) = &pr.state {
+        score += score_text(&state.to_ascii_lowercase(), query_lower, terms) / 2;
+    }
+    if !query_lower.is_empty() && score == 0 {
+        None
+    } else {
+        Some(score)
+    }
+}
+
+fn sort_pr_hits(hits: &mut [HistoryPullRequestHit]) {
+    hits.sort_by(|left, right| {
         right
             .score
             .cmp(&left.score)
             .then_with(|| right.pr.updated_at.cmp(&left.pr.updated_at))
             .then_with(|| right.pr.number.cmp(&left.pr.number))
     });
+}
 
-    let commits_truncated = !unlimited && total_commits > limit;
-    let prs_truncated = !unlimited && total_prs > limit;
+fn commit_shard(
+    commits: &[HistoryCommit],
+    query_lower: &str,
+    terms: &[String],
+    limit: usize,
+) -> (Vec<HistoryCommitHit>, usize) {
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for commit in commits {
+        if let Some(score) = score_commit(commit, query_lower, terms) {
+            total += 1;
+            hits.push(HistoryCommitHit {
+                score,
+                commit: commit.clone(),
+            });
+        }
+    }
+    sort_commit_hits(&mut hits);
+    if limit > 0 {
+        hits.truncate(limit);
+    }
+    (hits, total)
+}
+
+fn pr_shard(
+    prs: &[HistoryPullRequest],
+    query_lower: &str,
+    terms: &[String],
+    limit: usize,
+) -> (Vec<HistoryPullRequestHit>, usize) {
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for pr in prs {
+        if let Some(score) = score_pr(pr, query_lower, terms) {
+            total += 1;
+            hits.push(HistoryPullRequestHit {
+                score,
+                pr: pr.clone(),
+            });
+        }
+    }
+    sort_pr_hits(&mut hits);
+    if limit > 0 {
+        hits.truncate(limit);
+    }
+    (hits, total)
+}
+
+/// Search commit subjects/bodies/authors/files and PR metadata.
+///
+/// Both collections are processed in fixed-size shards. Each shard returns its
+/// local top-K and match count; the global merge is exact and deterministic.
+pub fn search(index: &HistoryIndex, query: &str, limit: usize) -> HistorySearchResponse {
+    let terms = search_terms(query);
+    let query_lower = query.trim().to_ascii_lowercase();
+    let unlimited = limit == 0;
+    const SHARD_SIZE: usize = 1_024;
+
+    let commit_shards: Vec<(Vec<HistoryCommitHit>, usize)> = if index.commits.len() >= SHARD_SIZE {
+        index
+            .commits
+            .par_chunks(SHARD_SIZE)
+            .map(|shard| commit_shard(shard, &query_lower, &terms, limit))
+            .collect()
+    } else {
+        vec![commit_shard(&index.commits, &query_lower, &terms, limit)]
+    };
+    let mut total_commits = 0usize;
+    let mut commit_hits: Vec<HistoryCommitHit> = Vec::new();
+    for (mut hits, total) in commit_shards {
+        total_commits += total;
+        commit_hits.append(&mut hits);
+    }
+    sort_commit_hits(&mut commit_hits);
     if !unlimited {
         commit_hits.truncate(limit);
+    }
+
+    let pr_shards: Vec<(Vec<HistoryPullRequestHit>, usize)> = if index.prs.len() >= SHARD_SIZE {
+        index
+            .prs
+            .par_chunks(SHARD_SIZE)
+            .map(|shard| pr_shard(shard, &query_lower, &terms, limit))
+            .collect()
+    } else {
+        vec![pr_shard(&index.prs, &query_lower, &terms, limit)]
+    };
+    let mut total_prs = 0usize;
+    let mut pr_hits: Vec<HistoryPullRequestHit> = Vec::new();
+    for (mut hits, total) in pr_shards {
+        total_prs += total;
+        pr_hits.append(&mut hits);
+    }
+    sort_pr_hits(&mut pr_hits);
+    if !unlimited {
         pr_hits.truncate(limit);
     }
+
     HistorySearchResponse {
         query: query.to_string(),
         total_commits,
         total_prs,
         commits: commit_hits,
         prs: pr_hits,
-        hits_truncated: commits_truncated || prs_truncated,
+        hits_truncated: !unlimited && (total_commits > limit || total_prs > limit),
     }
 }

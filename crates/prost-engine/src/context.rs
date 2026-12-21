@@ -19,6 +19,7 @@ use prost_core::{
     ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
     FileRole, Index, IndexedSymbol, OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
 };
+use rayon::prelude::*;
 
 use crate::git;
 use crate::query::{self, coverage_notes};
@@ -551,65 +552,115 @@ fn add_consumers(
     }
 }
 
+/// Score one declaration for the task. `None` means no term matched.
+fn score_task_symbol(
+    index: &Index,
+    symbol: &IndexedSymbol,
+    terms: &[String],
+) -> Option<(u32, u32, u64, bool)> {
+    let mut score = 0u32;
+    let mut term_mask = 0u64;
+    for (term_index, term) in terms.iter().enumerate() {
+        let weight = if symbol.name_lower == *term {
+            300
+        } else if symbol.name_lower.starts_with(term) {
+            160
+        } else if symbol.name_lower.contains(term) {
+            90
+        } else if symbol.qualified_lower.contains(term) {
+            55
+        } else {
+            0
+        };
+        if weight > 0 {
+            score += weight;
+            if term_index < 64 {
+                term_mask |= 1u64 << term_index;
+            }
+        }
+    }
+    if score == 0 {
+        return None;
+    }
+    let is_test = index
+        .file(symbol.file_id)
+        .map(|file| file.role.is_test())
+        .unwrap_or(false);
+    let path_lower = index
+        .file(symbol.file_id)
+        .map(|file| file.path_lower.as_str())
+        .unwrap_or("");
+    if terms.iter().any(|term| path_lower.contains(term)) {
+        score += 25;
+    }
+    if symbol.is_public {
+        score += 10;
+    }
+    if is_test {
+        score = score.saturating_sub(180);
+    }
+    Some((score, symbol.id, term_mask, is_test))
+}
+
+type TaskHit = (u32, u32, u64);
+
+fn sort_task_hits(values: &mut [TaskHit]) {
+    values.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+}
+
+/// Shards are independent, fixed-size symbol slices. Each shard returns only its
+/// local top-K; a global merge is exact because the union of local top-K
+/// contains every candidate that could enter the global top-K.
+fn score_task_shard(
+    index: &Index,
+    shard: &[IndexedSymbol],
+    terms: &[String],
+) -> (Vec<TaskHit>, Vec<TaskHit>) {
+    let mut source = Vec::new();
+    let mut tests = Vec::new();
+    for symbol in shard {
+        if let Some((score, id, mask, is_test)) = score_task_symbol(index, symbol, terms) {
+            if is_test {
+                tests.push((score, id, mask));
+            } else {
+                source.push((score, id, mask));
+            }
+        }
+    }
+    sort_task_hits(&mut source);
+    sort_task_hits(&mut tests);
+    source.truncate(14);
+    // Test matches are a fallback when fewer than four source matches exist;
+    // at most eighteen can ever be needed.
+    tests.truncate(18);
+    (source, tests)
+}
+
 fn add_task_matches(
     index: &Index,
     candidates: &mut HashMap<String, Candidate>,
     terms: &[String],
 ) -> Vec<u32> {
-    let mut source: Vec<(u32, u32, u64)> = Vec::new();
-    let mut tests: Vec<(u32, u32, u64)> = Vec::new();
-    for symbol in &index.symbols {
-        let mut score = 0u32;
-        let mut term_mask = 0u64;
-        for (term_index, term) in terms.iter().enumerate() {
-            let weight = if symbol.name_lower == *term {
-                300
-            } else if symbol.name_lower.starts_with(term) {
-                160
-            } else if symbol.name_lower.contains(term) {
-                90
-            } else if symbol.qualified_lower.contains(term) {
-                55
-            } else {
-                0
-            };
-            if weight > 0 {
-                score += weight;
-                if term_index < 64 {
-                    term_mask |= 1u64 << term_index;
-                }
-            }
-        }
-        if score == 0 {
-            continue;
-        }
-        let is_test = index
-            .file(symbol.file_id)
-            .map(|file| file.role.is_test())
-            .unwrap_or(false);
-        let path_lower = index
-            .file(symbol.file_id)
-            .map(|file| file.path_lower.as_str())
-            .unwrap_or("");
-        if terms.iter().any(|term| path_lower.contains(term)) {
-            score += 25;
-        }
-        if symbol.is_public {
-            score += 10;
-        }
-        if is_test {
-            score = score.saturating_sub(180);
-            tests.push((score, symbol.id, term_mask));
-        } else {
-            source.push((score, symbol.id, term_mask));
-        }
-    }
-    let sort = |values: &mut Vec<(u32, u32, u64)>| {
-        values.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    const SHARD_SIZE: usize = 1_024;
+    let use_parallel = index.symbols.len() >= SHARD_SIZE * 4;
+    let shards: Vec<(Vec<TaskHit>, Vec<TaskHit>)> = if use_parallel {
+        index
+            .symbols
+            .par_chunks(SHARD_SIZE)
+            .map(|shard| score_task_shard(index, shard, terms))
+            .collect()
+    } else {
+        vec![score_task_shard(index, &index.symbols, terms)]
     };
-    sort(&mut source);
-    sort(&mut tests);
-    let mut selected: Vec<(u32, u32, u64)> = source.into_iter().take(14).collect();
+    let mut source: Vec<TaskHit> = Vec::new();
+    let mut tests: Vec<TaskHit> = Vec::new();
+    for (mut shard_source, mut shard_tests) in shards {
+        source.append(&mut shard_source);
+        tests.append(&mut shard_tests);
+    }
+    sort_task_hits(&mut source);
+    sort_task_hits(&mut tests);
+    let mut selected: Vec<TaskHit> = source.into_iter().take(14).collect();
     if selected.len() < 4 {
         let need = 18 - selected.len();
         selected.extend(tests.into_iter().take(need));
