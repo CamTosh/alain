@@ -1,10 +1,10 @@
-# Ocell
+# Prost
 
 **The local context engine for coding agents.**  
-*The LSP of context — an open protocol and a reference engine, not a harness, model, provider or SaaS.*
+*The LSP of context — a local reference engine and an open protocol in the making, not a harness, model, provider or SaaS.*
 
 A coding agent discovers code with `grep` → `read` → `grep` → `read`. That is
-slow, noisy, expensive, non-deterministic and has no coverage ledger. Ocell
+slow, noisy, expensive, non-deterministic and has no coverage ledger. Prost
 answers the question underneath every one of those calls:
 
 > **Which code should this agent read for this task or change, why, and what was not covered?**
@@ -13,19 +13,20 @@ It returns a minimal, ranked, token-budgeted context pack. The agent reads less,
 answers faster and costs less. No account, key, network, telemetry, LLM or
 embedding service is involved.
 
-**Ocell** is named after the ocellus: a simple eye. Many small sensors, local
-signals, no central brain. Agents do the thinking; Ocell is the eyes. See
-[docs/naming.md](docs/naming.md) for why the working title *Fovea* was retired.
+**Prost** is short, friendly and easy to type. It is unrelated to the established
+Rust protobuf crate of the same name: the command is `prost`, while the packages
+are `prost-core`, `prost-engine` and `prost-cli`. See
+[docs/naming.md](docs/naming.md) for the namespace decision and naming history.
 
 ## The loop
 
-Without Ocell:
+Without Prost:
 
 ```text
 grep → read → grep → read → git diff → read → read …
 ```
 
-With Ocell:
+With Prost:
 
 ```text
 context(task="fix retry billing", budget=8000)
@@ -44,31 +45,31 @@ and an honest ledger for everything that was **not** covered.
 Build from source (Rust 1.87+):
 
 ```bash
-cargo build --release -p ocell
+cargo build --release -p prost-cli
 export PATH="$PWD/target/release:$PATH"
 
-ocell init
-ocell index
-ocell context "fix retry billing"
+prost init
+prost index
+prost context "fix retry billing"
 ```
 
 Or install the binary:
 
 ```bash
-cargo install --path crates/ocell
+cargo install --path crates/prost-cli
 ```
 
-The first `index` is a cold snapshot. `ocell init` writes `.ocell.toml` and
+The first `index` is a cold snapshot. `prost init` writes `.prost.toml` and
 ignores the local cache in `.gitignore`; even without `init`, the engine adds
-`.ocell/` to `.git/info/exclude` so the cache never appears in a diff.
+`.prost/` to `.git/info/exclude` so the cache never appears in a diff.
 
 ### Use it from a harness (MCP)
 
 ```json
 {
   "mcpServers": {
-    "ocell": {
-      "command": "ocell",
+    "prost": {
+      "command": "prost",
       "args": ["mcp", "serve", "--repo", "."]
     }
   }
@@ -84,33 +85,33 @@ is current. See [examples/mcp-config.json](examples/mcp-config.json).
 
 | Command | What it does |
 |---|---|
-| `ocell init` | Write `.ocell.toml`, ignore `.ocell/` |
-| `ocell index` | Parse the tree, build symbols/refs/coverage, persist the index |
-| `ocell context [task]` | Build the ranked, budgeted context pack |
-| `ocell search <query>` | Fast declaration/path lookup |
-| `ocell refs <symbol>` | Lexical references, classified code/comment/string/doc |
-| `ocell changed [rev]` | Semantic changes via cdiff; compact summary |
-| `ocell impact <symbol>` | Consumer files and test files |
-| `ocell explain <symbol>` | Definitions, counts, consumers, recent commits |
-| `ocell status` | Index counts and parse coverage |
-| `ocell bench` | Micro-benchmark the engine on this repo |
-| `ocell mcp serve` | MCP over stdio for any harness |
+| `prost init` | Write `.prost.toml`, ignore `.prost/` |
+| `prost index` | Parse the tree, build symbols/refs/coverage, persist the index |
+| `prost context [task]` | Build the ranked, budgeted context pack |
+| `prost search <query>` | Fast declaration/path lookup |
+| `prost refs <symbol>` | Lexical references, classified code/comment/string/doc |
+| `prost changed [rev]` | Semantic changes via cdiff; compact summary |
+| `prost impact <symbol>` | Consumer files and test files |
+| `prost explain <symbol>` | Definitions, counts, consumers, recent commits |
+| `prost status` | Index counts and parse coverage |
+| `prost bench` | Micro-benchmark the engine on this repo |
+| `prost mcp serve` | MCP over stdio for any harness |
 
 ### Revisions: commits, ranges, branches, PRs, dates
 
 ```bash
-ocell changed                 # HEAD..worktree
-ocell changed HEAD~1          # single commit
-ocell changed main...HEAD     # merge-base range
-ocell changed --from main --to HEAD
-ocell context "review billing" --branch feature/retry
-ocell context "review billing" --pr 142
-ocell context "what changed this week" --since "7 days ago" --until now
-ocell context "retry" --diff change.patch
+prost changed                 # HEAD..worktree
+prost changed HEAD~1          # single commit
+prost changed main...HEAD     # merge-base range
+prost changed --from main --to HEAD
+prost context "review billing" --branch feature/retry
+prost context "review billing" --pr 142
+prost context "what changed this week" --since "7 days ago" --until now
+prost context "retry" --diff change.patch
 ```
 
 `--pr` uses an existing local ref (`refs/pull/N/head` or
-`refs/remotes/origin/pr/N`). Ocell **never fetches**; fetch the PR ref with git
+`refs/remotes/origin/pr/N`). Prost **never fetches**; fetch the PR ref with git
 first and it works offline. Date windows are resolved with `git rev-list
 --since/--until` and compare the first selected commit's parent with the last
 selected commit. A single commit compares with its first parent; a root commit
@@ -138,7 +139,7 @@ revision.
 
 Search is **exact-first**: an exact declaration name or qualified name is
 resolved from a hash map in microseconds (`mode: "exact"`). If no declaration
-matches exactly, Ocell falls back to a token/substring scan over names and file
+matches exactly, Prost falls back to a token/substring scan over names and file
 paths (`mode: "substring"`). The fallback is still deterministic, but a query
 that matches 40,000 names is not a microsecond operation.
 
@@ -146,7 +147,7 @@ that matches 40,000 names is not a microsecond operation.
 
 ```json
 {
-  "protocol": "ocell.context/1",
+  "protocol": "prost.context/1",
   "task": "fix retry billing",
   "budget": 8000,
   "tokens": 7840,
@@ -198,17 +199,18 @@ protocol. See [docs/protocol.md](docs/protocol.md).
 ## Performance
 
 Measured with the release binary on an Apple M1 Pro (10 cores, 32 GB), 2026-12-21.
-`ocell bench` reports p50 after a warm in-memory index. The "context" row below is
+`prost bench` reports p50 after a warm in-memory index. The "context" row below is
 the **task-only** pack; a `--rev` or `--diff` query additionally runs git and
 cdiff.
 
-| Corpus | Cold index | Search (exact) | Refs | Context (task-only) |
+| Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
-| 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,138 ms** | **0.001 ms** | **0.138 ms** | **7.87 ms** |
-| Ocell's own repo at v0.1 (190 files · 3,279 symbols · 43,743 refs) | **87 ms** | **0.013 ms** | **0.766 ms** | **0.99 ms** |
+| 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,160 ms** | **0.001 ms** | **0.161 ms** | **7.93 ms** |
+| Prost's own repo at v0.1 (198 files · 3,340 symbols · 44,316 refs) | **77 ms** | **0.013 ms** | **0.853 ms** | **1.01 ms** |
 
-The full cold index path includes parallel parsing, declaration extraction, a
-global identifier scan and persistence. The 1M-line corpus is generated by
+The cold index measurement includes parallel parsing, declaration extraction and
+the global identifier scan; `prost index` adds the cache write on top of that.
+The 1M-line corpus is generated by
 [bench/generate_synthetic.py](bench/generate_synthetic.py); the numbers are
 reproducible with [bench/README.md](bench/README.md). These are micro numbers.
 The agent-level benchmark is deliberately **not claimed** until it is built and
@@ -226,7 +228,7 @@ worktree / git refs
         └──────────────► identifier scan ────────► reference index
                                                          │
                                                          ▼
-                                             .ocell/index.bin (warm)
+                                             .prost/index.bin (warm)
                                                          │
                        git revisions ──► cdiff semantic diff
                                                          │
@@ -236,16 +238,16 @@ worktree / git refs
                                     CLI ── JSON ── MCP stdio ── harnesses
 ```
 
-- **Rust workspace**: `ocell-core` (model, token estimation, protocol types),
-  `ocell-engine` (indexer, git resolution, cdiff integration, ranking),
-  `ocell` (CLI and MCP server).
-- **Local**: index cache under `.ocell/`; no network calls from the engine.
+- **Rust workspace**: `prost-core` (model, token estimation, protocol types),
+  `prost-engine` (indexer, git resolution, cdiff integration, ranking),
+  `prost-cli` (CLI and MCP server; the binary is `prost`).
+- **Local**: index cache under `.prost/`; no network calls from the engine.
 - **Cross-language**: reuses cdiff's tree-sitter adapters for TypeScript,
   JavaScript, TSX, Python, Go, Rust, PHP, C, C++, Zig, Java, C#, Swift, Ruby,
   Bash plus JSON, YAML, TOML, SQL, Markdown and Prisma documents.
 - **Reuses cdiff** at commit `e369578` (MIT). Four crates are vendored under
   `vendor/` with package names changed; see [vendor/README.md](vendor/README.md).
-- **Protocol**: `ocell.context/1` packages. The reference transport is MCP
+- **Protocol**: `prost.context/1` packages. The reference transport is MCP
   stdio (`2024-11-05`); CLI `--json` emits the same structures. A separate
   JSON-RPC/HTTP binding is future work.
 
@@ -259,27 +261,53 @@ More detail: [docs/architecture.md](docs/architecture.md) and
   the core. A missing reference is a bounded search result, not proof.
 - **Current-tree index, git-powered history.** v0.1 indexes the working tree;
   commits/ranges/PRs/branches/dates are resolved through git and cdiff on
-  demand. A persisted incremental history index is v0.2 work.
-- **No watch/incremental mode yet.** Re-index after edits (`ocell index`) or call
+  demand. History stays lazy. A persisted history index is not on the roadmap
+  unless the evaluation shows it buys something an agent can feel.
+- **No watch/incremental mode yet.** Re-index after edits (`prost index`) or call
   the MCP `refresh` tool. The 1M-line cold index is already ~1.1 s; incremental
   indexing and a debounced watcher are next.
 - **No HTTP binding or remote fetching.** Local stdio MCP and local JSON only.
-- **No agent-level benchmark yet.** The macro harness is planned in v0.3; until
-  then the repository reports only what it has measured.
-- **PR refs must exist locally.** Ocell does not authenticate, fetch or call
+- **No agent-level benchmark yet.** That is the next gate, not a later feature.
+  Until it is measured, the repository reports only micro numbers.
+- **PR refs must exist locally.** Prost does not authenticate, fetch or call
   GitHub.
 - **No LLM, no embeddings, no code execution.** Parsing is structural.
+
+## The gate for v0.2
+
+The next release is not a feature release. It is an **evaluation** release.
+Before adding ranking tricks, bindings or a frozen specification, the project
+has to show on real tasks that a harness using Prost spends fewer tool calls and
+fewer tokens, at no worse success rate:
+
+- at least 20 real tasks; baseline `grep + read + git diff` versus the same
+  harness with Prost;
+- headline target: **÷2 tool calls and ÷2 tokens, no success regression**;
+- report the things that are hard: false negatives (needed code the pack
+  omitted), noise (items the agent never read), staleness, and how many pack
+  files end up in the final patch;
+- freeze a reviewed **canary pack** for each task so a ranking change cannot
+  silently move agent behaviour; changing a canary pack must be a reviewed diff;
+- the benchmark lives in this repository and runs in CI.
+
+If that evaluation does not show a real gain, more engine surface is not the
+answer. The eval plan and metric definitions are in
+[docs/evaluation.md](docs/evaluation.md).
 
 ## Roadmap
 
 - **v0.1 (this repo)**: index, search, refs, context, changed, impact, explain,
   MCP, revision/PR/branch/date resolution, micro benchmarks, tests, CI.
-- **v0.2**: incremental updates and a debounced watcher, warm server auto-refresh,
-  persisted history index, deeper context ranking, HTTP JSON-RPC binding.
-- **v0.3**: agent-level benchmark harness, impact-based test selection, harness
-  adapters and dogfooding reports.
-- **v0.4**: protocol spec + conformance suite, TS/Python bindings, adapters.
+- **v0.2**: agent-level evaluation harness, frozen canary packs, false-negative
+  and noise metrics, then incremental updates and a debounced watcher.
+- **v0.3**: impact-based test selection, harness adapters, dogfooding reports,
+  and the HTTP JSON-RPC binding if the eval demonstrates demand.
+- **v0.4**: protocol specification and conformance suite **after a second
+  independent harness adopts the work**; TS/Python bindings.
 - **v1.0**: stable protocol, more languages, community integrations.
+
+History indexing stays lazy on this roadmap: index HEAD well, resolve old
+commits through git on demand.
 
 ## Development
 
@@ -287,7 +315,7 @@ More detail: [docs/architecture.md](docs/architecture.md) and
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run --release -p ocell -- bench --repo . --iterations 30
+cargo run --release -p prost-cli -- bench --repo . --iterations 30
 ```
 
 Rules of the house:

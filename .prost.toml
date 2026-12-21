@@ -1,0 +1,23 @@
+# Prost configuration. Everything is local.
+#
+# `prost index` reads the files git knows about (tracked plus untracked,
+# non-ignored). Use these globs to narrow that set further.
+
+[index]
+# Include only matching paths. Empty means every indexed file.
+include = []
+# Exclude matching paths. Generated build output and lockfiles are always
+# skipped before parsing and reported in the coverage ledger.
+exclude = []
+# Files larger than this are skipped and reported, never silently dropped.
+max_file_bytes = 2097152
+
+[context]
+# Estimated token ceiling for a context pack.
+budget = 8000
+# Maximum number of items in a pack.
+max_items = 24
+# Maximum lines from one declaration or file-level snippet.
+max_snippet_lines = 80
+# Include test declarations that reference changed or matched symbols.
+include_tests = true

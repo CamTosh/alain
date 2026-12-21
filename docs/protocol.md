@@ -1,7 +1,9 @@
-# Ocell Context Protocol · v1
+# Prost Context Protocol · v1
 
-**Status:** draft, implemented by Ocell v0.1.  
-**Wire contract:** `ocell.context/1` response structs.  
+**Status:** draft, implemented by Prost v0.1. Do not freeze the specification
+until a second independent harness consumes or implements it; MCP stdio is the
+compatibility surface until then.
+**Wire contract:** `prost.context/1` response structs.  
 **Reference transport:** local MCP stdio (newline-delimited JSON-RPC 2.0,
 MCP protocol version `2024-11-05`). CLI `--json` emits the same objects.
 
@@ -13,7 +15,7 @@ or a code-execution API.
 
 ### MCP stdio
 
-`ocell mcp serve --repo <path>` reads one JSON-RPC 2.0 message per line on stdin
+`prost mcp serve --repo <path>` reads one JSON-RPC 2.0 message per line on stdin
 and writes one response per request/notification to stdout. Diagnostics go to
 stderr only.
 
@@ -39,7 +41,7 @@ The server exposes eight tools: `context`, `search`, `refs`, `changed`,
 ### CLI JSON
 
 Every CLI command supports `--json` and prints the same response object as the
-corresponding tool. `ocell context --json` is the reference for third-party
+corresponding tool. `prost context --json` is the reference for third-party
 bindings. No HTTP endpoint is implemented in v0.1.
 
 ## Revision selectors
@@ -55,7 +57,7 @@ All revision-bearing tools accept exactly one of these forms:
 | `--since D --until D` / `since`, `until` | date window via `git rev-list --since/--until`; compare first commit's parent with last commit |
 | none | MCP/CLI default for context and changed: `HEAD..worktree` (unless `no_diff`/`--diff`) |
 
-Ocell never fetches a PR. Missing local PR refs return an actionable error.
+Prost never fetches a PR. Missing local PR refs return an actionable error.
 Dates are passed to git's date parser; an empty selection is an error, not an
 empty pack. A raw unified diff (`--diff file|string`) is accepted as lexical
 evidence and labelled `changed.source = "diff"`.
@@ -78,7 +80,7 @@ Response (`ContextResponse`):
 
 | Field | Meaning |
 |---|---|
-| `protocol` | `ocell.context/1` |
+| `protocol` | `prost.context/1` |
 | `task`, `budget`, `tokens` | Echo and estimated total of included items |
 | `items` | Ordered `ContextItem`s: id, path, symbol (optional), line range, role, reasons, score, estimated tokens, changed/test flags, reference count, truncated flag, text |
 | `stats` | files, declarations, tests, changed files/symbols |

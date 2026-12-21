@@ -1,0 +1,160 @@
+{
+  "budget": 8000,
+  "changed": {
+    "by_type": {
+      "modify": 1
+    },
+    "file_count": 0,
+    "lists_truncated": false,
+    "revision": {
+      "from": "HEAD",
+      "kind": "worktree",
+      "label": "HEAD..worktree",
+      "merge_base": false,
+      "to": "WORKTREE"
+    },
+    "source": "cdiff",
+    "symbol_count": 1,
+    "symbols": [
+      {
+        "change": "modify",
+        "confidence": 0.95,
+        "kind": "function",
+        "name": "retryPayment",
+        "old_path": "src/retry.ts",
+        "path": "src/retry.ts"
+      }
+    ]
+  },
+  "coverage": {
+    "changed_files": 0,
+    "changed_files_in_index": 1,
+    "changed_files_unparsed": 0,
+    "files_degraded": 0,
+    "files_indexed": 3,
+    "files_parsed": 3,
+    "files_skipped": 0,
+    "files_unsupported": 0,
+    "no_reference_symbols": [],
+    "notes": [
+      "References come from a lexical identifier index, not a type checker; same-named declarations share sites.",
+      "A missing reference means the indexed declaration names did not include this identifier; it is not proof of no use.",
+      "Only files with a supported parser contribute declaration names. Skipped and unsupported files are excluded and counted.",
+      "Semantic changes were produced by cdiff; parsing coverage is exact, type precision is not compiler-grade."
+    ],
+    "reference_semantics": "lexical-identifier-index/v1",
+    "refs_indexed": 8,
+    "skipped_examples": [],
+    "symbols_indexed": 3,
+    "unparsed_changed_files": []
+  },
+  "items": [
+    {
+      "end_line": 3,
+      "id": "sym:1",
+      "is_changed": true,
+      "is_test": false,
+      "path": "src/retry.ts",
+      "reasons": [
+        "changed: modify function",
+        "matches task: retry"
+      ],
+      "references": 5,
+      "role": "source",
+      "score": 1000,
+      "start_line": 1,
+      "symbol": {
+        "is_public": true,
+        "kind": "function",
+        "name": "retryPayment",
+        "qualified_name": "retryPayment",
+        "signature": "retryPayment(amount: number, attempts: number, currency: string)",
+        "uid": "sym_dd47b5f511c4"
+      },
+      "text": "export function retryPayment(amount: number, attempts: number, currency: string) {\n  return amount + attempts;\n}",
+      "tokens": 67,
+      "truncated": false
+    },
+    {
+      "end_line": 5,
+      "id": "file:2",
+      "is_changed": false,
+      "is_test": true,
+      "path": "tests/retry.test.ts",
+      "reasons": [
+        "test file referencing retryPayment"
+      ],
+      "references": 1,
+      "role": "test",
+      "score": 520,
+      "start_line": 1,
+      "text": "import { retryPayment } from \"../src/retry\";\n\ntest(\"retries a payment\", () => {\n  retryPayment(10, 2);\n});",
+      "tokens": 46,
+      "truncated": false
+    },
+    {
+      "end_line": 5,
+      "id": "sym:0",
+      "is_changed": false,
+      "is_test": false,
+      "path": "src/billing.ts",
+      "reasons": [
+        "call site of retryPayment",
+        "retryPayment at src/billing.ts:4"
+      ],
+      "references": 0,
+      "role": "source",
+      "score": 320,
+      "start_line": 3,
+      "symbol": {
+        "is_public": true,
+        "kind": "function",
+        "name": "bill",
+        "qualified_name": "bill",
+        "signature": "bill(amount: number)",
+        "uid": "sym_ff3cd6d95f54"
+      },
+      "text": "export function bill(amount: number) {\n  return retryPayment(amount, 4);\n}",
+      "tokens": 49,
+      "truncated": false
+    },
+    {
+      "end_line": 7,
+      "id": "sym:2",
+      "is_changed": false,
+      "is_test": false,
+      "path": "src/retry.ts",
+      "reasons": [
+        "call site of retryPayment",
+        "retryPayment at src/retry.ts:6"
+      ],
+      "references": 0,
+      "role": "source",
+      "score": 320,
+      "start_line": 5,
+      "symbol": {
+        "is_public": true,
+        "kind": "function",
+        "name": "chargeCard",
+        "qualified_name": "chargeCard",
+        "signature": "chargeCard(amount: number)",
+        "uid": "sym_42ed4811992d"
+      },
+      "text": "export function chargeCard(amount: number) {\n  return retryPayment(amount, 3);\n}",
+      "tokens": 52,
+      "truncated": false
+    }
+  ],
+  "omitted": [],
+  "protocol": "prost.context/1",
+  "stats": {
+    "changed_files": 1,
+    "changed_symbols": 1,
+    "files": 3,
+    "symbols": 3,
+    "tests": 1
+  },
+  "summary": "3 files · 3 symbols · 1 tests · 214 / 8,000 estimated tokens · 1 changed symbols",
+  "task": "fix retry billing",
+  "tokens": 214
+}

@@ -1,11 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Renamed the project and command to **Prost** (previously the Ocell working
+  name). Crates are `prost-core`, `prost-engine` and `prost-cli`; the binary is
+  `prost`; on-disk paths are `.prost.toml` and `.prost/`; the protocol string is
+  `prost.context/1`. Naming constraints are in [docs/naming.md](docs/naming.md).
+- Added a reviewed canary pack at
+  [eval/canary/retry_billing](eval/canary/retry_billing/expected.json) and a
+  regression test. Blessing a changed pack is an explicit, reviewed action.
+- Added [docs/evaluation.md](docs/evaluation.md): false-negative, noise,
+  staleness, files-read-to-diff and agent-level gates. The roadmap now makes
+  evaluation the v0.2 gate; history stays lazy and the protocol spec waits for a
+  second independent harness.
+- Removed noisy file-level consumer snippets from non-test files that already
+  expose a parsed caller.
+
 ## v0.1.0 — 2026-12-21
 
-Initial working repository.
+Initial working repository under the Ocell working title.
 
-- New working name: **Ocell**, replacing the working title Fovea. See
-  [docs/naming.md](docs/naming.md).
 - Re-vendored cdiff (`e369578`) core/language/git/engine crates; 21 supported
   languages/formats via tree-sitter adapters and document extractors.
 - Local index: files, declarations, imports, global identifier references with

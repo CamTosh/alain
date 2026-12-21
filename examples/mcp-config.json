@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "ocell": {
-      "command": "ocell",
+    "prost": {
+      "command": "prost",
       "args": ["mcp", "serve", "--repo", "."]
     }
   }

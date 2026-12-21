@@ -1,6 +1,6 @@
-# Ocell for coding agents
+# Prost for coding agents
 
-If you are an agent working in a repository with Ocell available, use it before
+If you are an agent working in a repository with Prost available, use it before
 reading code.
 
 ## Before you edit
@@ -14,7 +14,7 @@ Call `context` with the task, a revision or an inline diff:
 or, from a shell:
 
 ```bash
-ocell context "fix retry billing" --json
+prost context "fix retry billing" --json
 ```
 
 Read the returned declarations first. Use `refs` or `impact` before changing a
@@ -29,10 +29,10 @@ test, task match or diff hunk.
   that references are lexical.
 - If a changed file appears in `coverage.unparsed_changed_files`, do not claim
   the pack covers it.
-- After editing files, call the MCP `refresh` tool (or `ocell index`) before the
+- After editing files, call the MCP `refresh` tool (or `prost index`) before the
   next context call. The warm index is a snapshot.
 
-## Working on Ocell itself
+## Working on Prost itself
 
 - Run `cargo test --workspace`, `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`.
@@ -42,3 +42,6 @@ test, task match or diff hunk.
   fork parser semantics; change upstream or add an adapter with fixtures.
 - Full-index runs live in `bench/`; agent-level claims require an actual
   measured harness.
+- Ranking changes must update or justify the reviewed canary pack in
+  `eval/canary/retry_billing/`. Blessing a new canary is a reviewed diff, not a
+  rubber stamp.

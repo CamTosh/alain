@@ -31,10 +31,10 @@ jobs:
           toolchain: 1.87.0
       - uses: Swatinem/rust-cache@v2
       - name: Build release CLI
-        run: cargo build --release -p ocell
+        run: cargo build --release -p prost-cli
       - name: Benchmark the repository
-        run: ./target/release/ocell bench --repo . --iterations 10 --json > bench.json
+        run: ./target/release/prost bench --repo . --iterations 10 --json > bench.json
       - uses: actions/upload-artifact@v4
         with:
-          name: ocell-bench-${{ github.sha }}
+          name: prost-bench-${{ github.sha }}
           path: bench.json

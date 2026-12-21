@@ -1,19 +1,19 @@
 # Architecture
 
-Ocell is three crates and a vendored semantic layer. The boundaries are
+Prost is three crates and a vendored semantic layer. The boundaries are
 deliberate: the core has no I/O, the engine has no UI, the binary has no
 ranking logic.
 
 ```text
-crates/ocell-core     model, protocol types, token estimation, pure helpers
-crates/ocell-engine   git, index, parsing, ranking, coverage, cdiff bridge
-crates/ocell          CLI, human rendering, MCP stdio server
+crates/prost-core     model, protocol types, token estimation, pure helpers
+crates/prost-engine   git, index, parsing, ranking, coverage, cdiff bridge
+crates/prost-cli      CLI, human rendering, MCP stdio server
 vendor/cdiff-*        cdiff semantic parser/diff crates (MIT, upstream e369578)
 ```
 
 ## Index
 
-`.ocell/index.bin` is a bincode snapshot of `Index`:
+`.prost/index.bin` is a bincode snapshot of `Index`:
 
 - **files**: path, language, role (source/test/docs/config/migration/generated),
   parse state, size, line count, blake3 hash, imports, parser warnings, source
@@ -52,10 +52,10 @@ indexes in ~1.1 s on an M1 Pro.
 
 ### Incremental work is not in v0.1
 
-`ocell index` rebuilds the snapshot. The next step is file-level updates with a
+`prost index` rebuilds the snapshot. The next step is file-level updates with a
 name-table delta: if symbol names did not change, only changed files'
 declarations and references need rescanning; if the name set changed, references
-are rescanned. The `.ocell/` cache is always excluded via `.git/info/exclude`, so
+are rescanned. The `.prost/` cache is always excluded via `.git/info/exclude`, so
 the engine's own files never become a working-tree change.
 
 ## Git and revisions
@@ -64,13 +64,13 @@ the engine's own files never become a working-tree change.
 - `rev-list --reverse --since/--until HEAD` resolves a date window; the first
   selected commit's parent (or the empty tree for a root) and the last selected
   commit become the diff ends.
-- `refs/pull/N/head` / `refs/remotes/origin/pr/N` resolve local PR refs. Ocell
+- `refs/pull/N/head` / `refs/remotes/origin/pr/N` resolve local PR refs. Prost
   never fetches.
 - Single commits diff against their first parent.
 - Branches and PRs diff against their merge base with `--base`, defaulting to
   `origin/HEAD`, `main`, `master` or `trunk`.
 
-`git diff` never runs in an Ocell-authored snapshot. Diff parsing and semantic
+`git diff` never runs in an Prost-authored snapshot. Diff parsing and semantic
 change detection are delegated to cdiff; cdiff handles `WORKTREE`, `INDEX`,
 rename detection and the semantic matcher. The engine adds only compact
 summaries and the context-facing `ChangedSummary`.
@@ -132,9 +132,9 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
 
 ## Protocol surfaces
 
-- **CLI** (`ocell ... --json`) and **MCP** (`ocell mcp serve`) share the same
+- **CLI** (`prost ... --json`) and **MCP** (`prost mcp serve`) share the same
   Rust structs. MCP adds JSON-RPC framing and tool schemas, not a second engine.
-- Protocol string: `ocell.context/1`.
+- Protocol string: `prost.context/1`.
 - MCP protocol version: `2024-11-05`.
 - The MCP server caches the index in memory. `refresh` rebuilds it; `status`
   reports counts. There is no HTTP listener in v0.1.
@@ -151,9 +151,9 @@ See [protocol.md](protocol.md) for the field contract and conformance checklist.
 
 ## Known limits
 
-- cdiff's parser quality is reported as `degraded`; Ocell does not hide it.
+- cdiff's parser quality is reported as `degraded`; Prost does not hide it.
 - Type resolution/LSP precision is not promised.
-- A persisted commit/history index is future work.
+- History is resolved lazily through git; a persisted history index is not planned unless the evaluation shows it matters.
 - No daemon, watcher or HTTP protocol yet.
-- The macro/agent-level benchmark is not implemented; only micro benchmarks are
-  published.
+- The macro/agent-level benchmark is not implemented; only micro benchmarks and a
+  reviewed canary pack are checked in.

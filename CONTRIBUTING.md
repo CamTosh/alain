@@ -1,6 +1,6 @@
 # Contributing
 
-Ocell is a local-first developer tool. Small, deterministic, well-covered
+Prost is a local-first developer tool. Small, deterministic, well-covered
 changes beat big speculative ones.
 
 ## Setup
@@ -26,7 +26,7 @@ Also run the micro benchmark if you touch indexing, ranking or reference
 lookup:
 
 ```bash
-cargo run --release -p ocell -- bench --repo . --iterations 30 --json
+cargo run --release -p prost-cli -- bench --repo . --iterations 30 --json
 ```
 
 ## Rules
@@ -50,7 +50,7 @@ cargo run --release -p ocell -- bench --repo . --iterations 30 --json
 1. Add or update the adapter in cdiff (upstream).
 2. Re-vendor `cdiff-core`/`cdiff-lang` into `vendor/` and record the commit.
 3. Add fixtures under `fixtures/languages` and update `manifest.json`.
-4. Update the capability matrix/docs in cdiff and Ocell if the disclosure changed.
+4. Update the capability matrix/docs in cdiff and Prost if the disclosure changed.
 5. Run the full workspace tests and a cold-index benchmark.
 
 ## Benchmarks and claims
@@ -58,6 +58,17 @@ cargo run --release -p ocell -- bench --repo . --iterations 30 --json
 Publish what is measured. Include corpus, hardware, command and raw JSON. Do not
 mix engine-only timings with process wall-clock, and do not claim agent-level
 savings until the macro harness has measured them.
+
+Ranking changes must also keep or deliberately update the reviewed canary pack:
+
+```bash
+cargo test -p prost-engine --test canary
+# only after review:
+PROST_BLESS_CANARY=1 cargo test -p prost-engine --test canary
+```
+
+The next release is gated by the evaluation in
+[docs/evaluation.md](docs/evaluation.md), not by feature count.
 
 ## License
 

@@ -1,8 +1,8 @@
 [workspace]
 members = [
-  "crates/ocell-core",
-  "crates/ocell-engine",
-  "crates/ocell",
+  "crates/prost-core",
+  "crates/prost-engine",
+  "crates/prost-cli",
   "vendor/cdiff-core",
   "vendor/cdiff-lang",
   "vendor/cdiff-git",
@@ -14,7 +14,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/CamTosh/ocell"
+repository = "https://github.com/CamTosh/prost"
 authors = ["CamTosh"]
 rust-version = "1.87"
 

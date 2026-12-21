@@ -1,38 +1,34 @@
 # Naming
 
-**Ocell** (pronounced *oh-SELL*) is the name of the project, the CLI and the
-crate. The display form is `Ocell`; packages and paths are lower-case `ocell`.
+**Prost** is the project and command name. It is short, friendly, easy to type
+and pronounce in several languages. The display form is `Prost`; the command,
+protocol and package paths are lower-case `prost`.
 
-An *ocellus* is a simple eye. An animal with ocelli does not get a high-resolution
-picture of the world; it gets fast, local signals from many small sensors. That
-is the architecture of this product: a local engine for every harness, not one
-central brain. Agents do the thinking. Ocell sees what matters.
+## Namespace reality check
 
-The previous working title was **Fovea**. It is a beautiful word, but the
-namespace is crowded: `fovea` is an existing crate and npm package, GitHub has
-`Fovea` and `parafovea/fovea` (a video-annotation project), and there are code
-context tools using the fovea name. Shipping a second product under the same
-name would make every install, search and bug report ambiguous.
+The bare name `prost` is already used by an established Rust protobuf library on
+crates.io and by an npm package. This project is not affiliated with either.
+To keep package resolution unambiguous, the repository uses:
 
-Availability checked on 2026-12-21 (not legal advice; re-check before launch):
+- command / binary: **`prost`**
+- protocol identifier: **`prost.context/1`**
+- packages: **`prost-core`**, **`prost-engine`**, **`prost-cli`**
 
-| Candidate | Meaning | Problem |
-|---|---|---|
-| Fovea | high-acuity pit in the retina | crate, npm, GitHub org and code-context products already use it |
-| Foveal | relating to the fovea | still in the fovea family; an existing MCP product uses the name |
-| Reticle | aiming sight | crate (FPGA synthesis), npm and GitHub org are taken |
-| Saccade | rapid eye movement | existing visual-regression crate and npm package |
-| Ocelli | plural simple eyes | Ocelli AI and a Python package use the name |
-| Parafovea | field around the fovea | tied to the existing fovea GitHub org; long and hard to spell |
-| Visus | Latin for sight | npm package exists; easily confused with virus/visa |
-| **Ocell** | a simple eye | **crates.io and npm names were free; no direct developer-tool collision found** |
+The `prost-core`, `prost-engine` and `prost-cli` crates and npm names were free
+when checked on 2026-12-21. Do not publish anything under the bare `prost`
+package name without resolving the existing owners first. `prost` itself is
+not a trademark claim by this project and was chosen by the project owner.
 
-The GitHub organisation `ocell` is held by an unrelated forestry-tech company,
-so this repository should live under the author's namespace (for example
-`CamTosh/ocell`) until a project organisation is created. `ocell.dev`,
-`ocell.sh` and `ocell.rs` returned no live site on that date; `ocell.io` belongs
-to that forestry company.
+## Naming history
 
-This is a working name for v0.1 and can be changed before a public launch. The
-repository keeps the name in one place: `ocell` in package names, command names
-and the protocol string `ocell.context/1`.
+The working titles before this were **Fovea** and **Ocell**.
+
+- **Fovea** was retired because the name is already used by a crate, an npm
+  package, GitHub projects (including `parafovea/fovea`) and existing code
+  context tools. Install and search results would be ambiguous.
+- **Ocell** (a simple eye) avoided those collisions and was the v0.1 working
+  name. It was replaced by the owner's choice of **Prost**.
+
+The repository keeps the name in package names, command names, on-disk paths
+(`.prost.toml`, `.prost/`) and the protocol string (`prost.context/1`). Renaming
+again is a mechanical change before a public release.

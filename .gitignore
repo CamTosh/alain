@@ -1,5 +1,5 @@
 /target
 **/*.rs.bk
-.ocell/
+.prost/
 .DS_Store
 .cargo-home/
