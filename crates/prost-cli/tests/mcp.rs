@@ -116,6 +116,93 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
         .iter()
         .any(|hit| hit["symbol"]["name"] == "retryPayment"));
 
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": "retryPayment", "format": "toon"}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let toon: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(toon["result"]["isError"], false);
+    let toon_text = toon["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !toon_text.starts_with('{'),
+        "TOON must not be JSON: {toon_text}"
+    );
+    assert!(toon_text.contains("retryPayment"));
+
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": "retryPayment", "format": "text"}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let text: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(text["result"]["isError"], false);
+    let text_out = text["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text_out.contains("search \"retryPayment\" · exact"));
+
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": "retryPayment", "format": "bogus"}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let bogus: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(bogus["result"]["isError"], true);
+
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn cli_formats_json_toon_and_text() {
+    let temp = fixture();
+    let root = temp.path();
+    let index = Command::new(env!("CARGO_BIN_EXE_prost"))
+        .args(["index", "--repo"])
+        .arg(root)
+        .output()
+        .expect("index");
+    assert!(index.status.success());
+
+    let run = |args: &[&str]| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_prost"))
+            .args(args)
+            .args(["--repo"])
+            .arg(root)
+            .output()
+            .expect("prost");
+        assert!(
+            output.status.success(),
+            "prost {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&["search", "retryPayment", "--format", "json"])).unwrap();
+    assert_eq!(json["mode"], "exact");
+
+    let toon = run(&["search", "retryPayment", "--format", "toon"]);
+    assert!(!toon.starts_with('{'), "TOON must not be JSON: {toon}");
+    assert!(toon.contains("retryPayment"));
+
+    let agent = run(&["search", "retryPayment", "--format", "agent"]);
+    assert!(agent.contains("mode: exact"));
+
+    let text = run(&["search", "retryPayment", "--format", "text"]);
+    assert!(text.contains("search \"retryPayment\" · exact"));
+
+    let shorthand: serde_json::Value =
+        serde_json::from_str(&run(&["search", "retryPayment", "--json"])).unwrap();
+    assert_eq!(shorthand["mode"], "exact");
 }

@@ -5,7 +5,7 @@ until a second independent harness consumes or implements it; MCP stdio is the
 compatibility surface until then.
 **Wire contract:** `prost.context/1` response structs.  
 **Reference transport:** local MCP stdio (newline-delimited JSON-RPC 2.0,
-MCP protocol version `2024-11-05`). CLI `--json` emits the same objects.
+MCP protocol version `2024-11-05`). CLI `--format` emits the same objects.
 
 The protocol is intentionally narrow: ask what to read, get back the minimum
 ranked set with reasons and coverage. It is not a search engine API, a model API
@@ -26,7 +26,9 @@ Supported methods:
 - `tools/list`
 - `tools/call`
 
-Tool calls return MCP content:
+Tool calls return MCP content. The `text` is compact JSON by default; each
+tool accepts `format: "json"` (default), `"toon"` (token-efficient) or `"text"`
+(human-readable):
 
 ```json
 {
@@ -38,11 +40,26 @@ Tool calls return MCP content:
 The server exposes eight tools: `context`, `search`, `refs`, `changed`,
 `impact`, `explain`, `status`, `refresh`.
 
-### CLI JSON
+### CLI output
 
-Every CLI command supports `--json` and prints the same response object as the
-corresponding tool. `prost context --json` is the reference for third-party
-bindings. No HTTP endpoint is implemented in v0.1.
+CLI commands default to human text. Every data command accepts
+`--format text|json|toon`; `--json` remains a shorthand for `--format json`,
+`agent` aliases TOON, and `human` aliases text. JSON and TOON print the same
+structured response as the corresponding MCP tool. `prost context --json` is the
+reference for third-party bindings. No HTTP endpoint is implemented in v0.1.
+
+### Output formats
+
+| Format | Surface | Meaning |
+|---|---|---|
+| `text` | CLI default, MCP opt-in | Human renderer. Not a stable parse target. |
+| `json` | MCP default, CLI opt-in | Compact JSON of the typed response. |
+| `toon` | CLI/MCP opt-in | Token-Oriented Object Notation of the same typed response, for model consumption. |
+
+A structured query response (`context`, `refs`, `search`, `impact`, `explain`)
+is deterministic and includes its coverage ledger; index/status summaries carry
+build metadata by design. The choice of encoding never changes the context
+ranking, item set or reasons.
 
 ## Revision selectors
 
@@ -193,7 +210,8 @@ run timestamps. Hash order is never emitted; all lists have an explicit sort.
 - [x] local-only operation; no network or model calls
 - [x] deterministic JSON for a fixed index and request
 - [x] MCP stdio reference server
-- [x] CLI JSON matches protocol structs
+- [x] CLI JSON/TOON match protocol structs
+- [x] text, JSON and TOON encodings of the same response
 - [ ] HTTP/in-process bindings
 - [ ] machine-readable conformance runner and JSON Schema publication
 - [ ] version negotiation beyond the MCP handshake

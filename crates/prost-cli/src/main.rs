@@ -1,6 +1,7 @@
 mod mcp;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use prost_core::{
     ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, ImpactResponse, Index,
     IndexSummary, RefsResponse, RevisionSpec, SearchResponse,
@@ -110,6 +111,55 @@ impl RevisionArgs {
     }
 }
 
+/// Output format for every data command. Text is the human default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OutputFormat {
+    /// Human-readable text.
+    #[value(alias = "human")]
+    Text,
+    /// Compact JSON.
+    Json,
+    /// Token-Oriented Object Notation.
+    #[value(alias = "agent")]
+    Toon,
+}
+
+impl OutputFormat {
+    /// Parse the format names accepted by CLI and MCP arguments.
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "text" | "human" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            "toon" | "agent" => Ok(Self::Toon),
+            other => bail!("unsupported format `{other}` (expected text, json or toon)"),
+        }
+    }
+}
+
+/// Shared output flags. `--json` remains as a shorthand for `--format json`.
+#[derive(Args, Clone, Copy)]
+struct OutputArgs {
+    /// Output format: text, json or toon.
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    format: Option<OutputFormat>,
+    /// Shorthand for --format json.
+    #[arg(long)]
+    json: bool,
+}
+
+impl OutputArgs {
+    fn resolve(self) -> Result<OutputFormat> {
+        if self.json && self.format.is_some() {
+            bail!("use either --json or --format, not both");
+        }
+        Ok(if self.json {
+            OutputFormat::Json
+        } else {
+            self.format.unwrap_or(OutputFormat::Text)
+        })
+    }
+}
+
 #[derive(Args)]
 struct InitArgs {
     #[command(flatten)]
@@ -124,8 +174,8 @@ struct IndexArgs {
     #[command(flatten)]
     repo: RepoArgs,
     /// Emit the index summary as compact JSON.
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
     /// Print nothing on success.
     #[arg(long)]
     quiet: bool,
@@ -139,8 +189,8 @@ struct SearchArgs {
     /// Maximum hits; 0 means unlimited.
     #[arg(long, default_value_t = 20)]
     limit: usize,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -151,8 +201,8 @@ struct RefsArgs {
     /// Maximum sites; 0 means unlimited.
     #[arg(long, default_value_t = 100)]
     limit: usize,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -181,8 +231,8 @@ struct ContextArgs {
     /// Exclude test declarations.
     #[arg(long)]
     no_tests: bool,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -193,8 +243,8 @@ struct ChangedArgs {
     repo: RepoArgs,
     #[command(flatten)]
     revision: RevisionArgs,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -202,16 +252,16 @@ struct SymbolArgs {
     symbol: String,
     #[command(flatten)]
     repo: RepoArgs,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
 struct StatusArgs {
     #[command(flatten)]
     repo: RepoArgs,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -227,8 +277,8 @@ struct BenchArgs {
     /// Context task (default: "update <symbol>").
     #[arg(long)]
     task: Option<String>,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -272,8 +322,22 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn print_json<T: Serialize>(value: &T) -> Result<()> {
-    println!("{}", serde_json::to_string(value)?);
+/// Render a structured response as JSON or TOON. Text is rendered by the
+/// command's human formatter and is never passed here.
+pub(crate) fn render_structured<T: Serialize>(format: OutputFormat, value: &T) -> Result<String> {
+    match format {
+        OutputFormat::Json => Ok(serde_json::to_string(value)?),
+        OutputFormat::Toon => toon_format::encode_default(value)
+            .map_err(|error| anyhow!("TOON encoding failed: {error}")),
+        OutputFormat::Text => bail!("text output is rendered by the command formatter"),
+    }
+}
+
+fn emit<T: Serialize>(format: OutputFormat, value: &T, text: &str) -> Result<()> {
+    match format {
+        OutputFormat::Text => print!("{text}"),
+        _ => println!("{}", render_structured(format, value)?),
+    }
     Ok(())
 }
 
@@ -309,16 +373,17 @@ fn run_init(args: InitArgs) -> Result<()> {
 }
 
 fn run_index(args: IndexArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = repo.index()?;
     let summary = index.summary();
-    if args.json {
-        return print_json(&summary);
+    if format != OutputFormat::Text {
+        return emit(format, &summary, "");
     }
     if args.quiet {
         return Ok(());
     }
-    print_index_summary(&summary);
+    let mut text = render_index_summary(&summary);
     let by_kind = skip_kinds(&index);
     if !by_kind.is_empty() {
         let parts = by_kind
@@ -326,21 +391,27 @@ fn run_index(args: IndexArgs) -> Result<()> {
             .map(|(kind, count)| format!("{kind} {}", format_number(*count)))
             .collect::<Vec<_>>()
             .join(", ");
-        println!(
+        let _ = writeln!(
+            text,
             "skipped {} files ({})",
             format_number(index.skipped.len()),
             parts
         );
     }
-    println!(
+    let _ = writeln!(
+        text,
         "index: {}",
         repo.root().join(prost_engine::INDEX_FILE).display()
     );
+    print!("{text}");
     Ok(())
 }
 
-fn print_index_summary(summary: &IndexSummary) {
-    println!(
+/// Human-readable index summary, shared by the CLI and MCP `status`/`refresh`.
+pub(crate) fn render_index_summary(summary: &IndexSummary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "indexed {} files · {} parsed · {} degraded · {} symbols · {} refs in {} ms",
         format_number(summary.files_indexed),
         format_number(summary.files_parsed),
@@ -349,7 +420,8 @@ fn print_index_summary(summary: &IndexSummary) {
         format_number(summary.refs),
         summary.build_ms
     );
-    println!(
+    let _ = writeln!(
+        out,
         "coverage: {} unsupported · {} skipped total · head {}",
         format_number(summary.files_unsupported),
         format_number(summary.files_skipped_total),
@@ -359,6 +431,7 @@ fn print_index_summary(summary: &IndexSummary) {
             &summary.head[..summary.head.len().min(10)]
         }
     );
+    out
 }
 
 fn ensure_index(repo: &Repo) -> Result<Index> {
@@ -366,18 +439,18 @@ fn ensure_index(repo: &Repo) -> Result<Index> {
 }
 
 fn run_search(args: SearchArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = ensure_index(&repo)?;
     let response = repo.search(&index, &args.query, args.limit)?;
-    if args.json {
-        return print_json(&response);
-    }
-    print_search(&response);
-    Ok(())
+    emit(format, &response, &render_search(&response))
 }
 
-fn print_search(response: &SearchResponse) {
-    println!(
+/// Human-readable search result, shared by the CLI and MCP.
+pub(crate) fn render_search(response: &SearchResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "search \"{}\" · {} · {} hit(s){}",
         response.query,
         response.mode,
@@ -390,31 +463,37 @@ fn print_search(response: &SearchResponse) {
     );
     for hit in &response.hits {
         match &hit.symbol {
-            Some(symbol) => println!(
-                "{:>5}  {:<8} {}:{}  {}  {}",
-                hit.score, symbol.kind, hit.path, hit.line, symbol.name, symbol.signature
-            ),
-            None => println!("{:>5}  file     {}", hit.score, hit.path),
+            Some(symbol) => {
+                let _ = writeln!(
+                    out,
+                    "{:>5}  {:<8} {}:{}  {}  {}",
+                    hit.score, symbol.kind, hit.path, hit.line, symbol.name, symbol.signature
+                );
+            }
+            None => {
+                let _ = writeln!(out, "{:>5}  file     {}", hit.score, hit.path);
+            }
         }
     }
     if response.hits.is_empty() {
-        println!("no indexed declaration or path matched.");
+        let _ = writeln!(out, "no indexed declaration or path matched.");
     }
+    out
 }
 
 fn run_refs(args: RefsArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = ensure_index(&repo)?;
     let response = repo.refs(&index, &args.symbol, args.limit)?;
-    if args.json {
-        return print_json(&response);
-    }
-    print_refs(&response);
-    Ok(())
+    emit(format, &response, &render_refs(&response))
 }
 
-fn print_refs(response: &RefsResponse) {
-    println!(
+/// Human-readable reference result, shared by the CLI and MCP.
+pub(crate) fn render_refs(response: &RefsResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "refs {} · {} definition(s) · {} site(s) ({} code, {} comment, {} string, {} doc){}",
         response.symbol,
         response.definitions.len(),
@@ -430,7 +509,8 @@ fn print_refs(response: &RefsResponse) {
         }
     );
     for definition in &response.definitions {
-        println!(
+        let _ = writeln!(
+            out,
             "def  {}  {}  {}:{}-{}",
             definition.kind,
             definition.qualified_name,
@@ -440,7 +520,8 @@ fn print_refs(response: &RefsResponse) {
         );
     }
     for site in &response.sites {
-        println!(
+        let _ = writeln!(
+            out,
             "{:<9} {}:{}:{}  {}",
             if site.is_definition {
                 "def"
@@ -454,11 +535,13 @@ fn print_refs(response: &RefsResponse) {
         );
     }
     if response.definitions.is_empty() {
-        println!(
+        let _ = writeln!(
+            out,
             "no indexed declaration named {}; use `prost search {}` or check coverage.",
             response.symbol, response.symbol
         );
     }
+    out
 }
 
 fn read_diff(path: &Path) -> Result<String> {
@@ -483,6 +566,7 @@ fn read_diff(path: &Path) -> Result<String> {
 }
 
 fn run_context(args: ContextArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let explicit = args.revision.spec()?;
     if args.no_diff && (explicit.is_some() || args.diff.is_some()) {
@@ -509,20 +593,19 @@ fn run_context(args: ContextArgs) -> Result<()> {
     };
     let index = ensure_index(&repo)?;
     let response = repo.context(&index, &request)?;
-    if args.json {
-        return print_json(&response);
-    }
-    print_context(&response);
-    Ok(())
+    emit(format, &response, &render_context(&response))
 }
 
-fn print_context(response: &ContextResponse) {
-    println!("{}", response.summary);
+/// Human-readable context pack, shared by the CLI and MCP.
+pub(crate) fn render_context(response: &ContextResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", response.summary);
     if !response.task.is_empty() {
-        println!("task: {}", response.task);
+        let _ = writeln!(out, "task: {}", response.task);
     }
     if let Some(revision) = &response.changed.revision {
-        println!(
+        let _ = writeln!(
+            out,
             "revision: {} · source {} · changed {} files / {} symbols",
             revision.label,
             response.changed.source,
@@ -530,7 +613,8 @@ fn print_context(response: &ContextResponse) {
             response.changed.symbol_count
         );
     }
-    println!(
+    let _ = writeln!(
+        out,
         "coverage: {} parsed · {} degraded · {} unsupported · {} skipped · {} changed files unparsed",
         response.coverage.files_parsed,
         response.coverage.files_degraded,
@@ -539,7 +623,7 @@ fn print_context(response: &ContextResponse) {
         response.coverage.changed_files_unparsed
     );
     for item in &response.items {
-        println!();
+        let _ = writeln!(out);
         let label = item
             .symbol
             .as_ref()
@@ -554,7 +638,8 @@ fn print_context(response: &ContextResponse) {
         .flatten()
         .collect::<Vec<_>>()
         .join(", ");
-        println!(
+        let _ = writeln!(
+            out,
             "{}:{}-{}  {}{}  [{}]",
             item.path,
             item.start_line,
@@ -567,32 +652,36 @@ fn print_context(response: &ContextResponse) {
             },
             item.tokens
         );
-        println!("  why: {}", item.reasons.join(" · "));
+        let _ = writeln!(out, "  why: {}", item.reasons.join(" · "));
         if let Some(symbol) = &item.symbol {
-            println!("  signature: {}", symbol.signature);
+            let _ = writeln!(out, "  signature: {}", symbol.signature);
         }
         for line in item.text.lines() {
-            println!("  {line}");
+            let _ = writeln!(out, "  {line}");
         }
     }
     if !response.omitted.is_empty() {
-        println!(
+        let _ = writeln!(
+            out,
             "\nomitted {} candidate(s) (budget or item cap). Use --budget/--max-items or --json for detail.",
             response.omitted.len()
         );
     }
     if response.items.is_empty() {
-        println!("\nno context item matched.");
+        let _ = writeln!(out, "\nno context item matched.");
     }
     if !response.coverage.unparsed_changed_files.is_empty() {
-        println!(
+        let _ = writeln!(
+            out,
             "unparsed changed files: {}",
             response.coverage.unparsed_changed_files.join(", ")
         );
     }
+    out
 }
 
 fn run_changed(args: ChangedArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     if args.revspec.is_some() && (args.revision.rev.is_some()) {
         bail!("use either the positional revision or --rev, not both");
@@ -606,20 +695,19 @@ fn run_changed(args: ChangedArgs) -> Result<()> {
         bail!("no commits yet; nothing to compare");
     };
     let summary = repo.changed(&spec)?;
-    if args.json {
-        return print_json(&summary);
-    }
-    print_changed(&summary);
-    Ok(())
+    emit(format, &summary, &render_changed(&summary))
 }
 
-fn print_changed(summary: &ChangedSummary) {
-    println!(
+/// Human-readable change summary, shared by the CLI and MCP.
+pub(crate) fn render_changed(summary: &ChangedSummary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "changed · {} files · {} semantic symbols · source {}",
         summary.file_count, summary.symbol_count, summary.source
     );
     if let Some(revision) = &summary.revision {
-        println!("revision: {} ({})", revision.label, revision.kind);
+        let _ = writeln!(out, "revision: {} ({})", revision.label, revision.kind);
     }
     if !summary.by_type.is_empty() {
         let parts = summary
@@ -628,35 +716,37 @@ fn print_changed(summary: &ChangedSummary) {
             .map(|(kind, count)| format!("{kind} {count}"))
             .collect::<Vec<_>>()
             .join(", ");
-        println!("by type: {parts}");
+        let _ = writeln!(out, "by type: {parts}");
     }
     for file in &summary.files {
-        println!("file  {}  {}", file.change, file.path);
+        let _ = writeln!(out, "file  {}  {}", file.change, file.path);
     }
     for symbol in &summary.symbols {
-        println!(
+        let _ = writeln!(
+            out,
             "sym   {}  {}  {}  confidence {:.2}",
             symbol.change, symbol.kind, symbol.name, symbol.confidence
         );
     }
     if summary.lists_truncated {
-        println!("lists truncated; counts are exact.");
+        let _ = writeln!(out, "lists truncated; counts are exact.");
     }
+    out
 }
 
 fn run_impact(args: SymbolArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = ensure_index(&repo)?;
     let response = repo.impact(&index, &args.symbol)?;
-    if args.json {
-        return print_json(&response);
-    }
-    print_impact(&response);
-    Ok(())
+    emit(format, &response, &render_impact(&response))
 }
 
-fn print_impact(response: &ImpactResponse) {
-    println!(
+/// Human-readable impact result, shared by the CLI and MCP.
+pub(crate) fn render_impact(response: &ImpactResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "impact {} · {} definition(s) · {} code sites · {} consumers · {} test files{}",
         response.symbol,
         response.definitions.len(),
@@ -670,7 +760,8 @@ fn print_impact(response: &ImpactResponse) {
         }
     );
     for consumer in &response.consumers {
-        println!(
+        let _ = writeln!(
+            out,
             "consumer  {:>4} refs  {:<8} {}",
             consumer.refs,
             consumer.role.as_str(),
@@ -678,7 +769,8 @@ fn print_impact(response: &ImpactResponse) {
         );
     }
     for test in &response.tests {
-        println!(
+        let _ = writeln!(
+            out,
             "test      {:>4} refs  {:<8} {}",
             test.refs,
             test.role.as_str(),
@@ -686,26 +778,27 @@ fn print_impact(response: &ImpactResponse) {
         );
     }
     if response.definitions.is_empty() {
-        println!("no indexed declaration matched this symbol.");
+        let _ = writeln!(out, "no indexed declaration matched this symbol.");
     }
+    out
 }
 
 fn run_explain(args: SymbolArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = ensure_index(&repo)?;
     let response = repo.explain(&index, &args.symbol)?;
-    if args.json {
-        return print_json(&response);
-    }
-    print_explain(&response);
-    Ok(())
+    emit(format, &response, &render_explain(&response))
 }
 
-fn print_explain(response: &ExplainResponse) {
-    println!("explain {}", response.symbol);
-    println!("{}", response.summary);
+/// Human-readable explanation, shared by the CLI and MCP.
+pub(crate) fn render_explain(response: &ExplainResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "explain {}", response.symbol);
+    let _ = writeln!(out, "{}", response.summary);
     for definition in &response.definitions {
-        println!(
+        let _ = writeln!(
+            out,
             "def  {}  {}  {}:{}-{}",
             definition.kind,
             definition.qualified_name,
@@ -715,29 +808,28 @@ fn print_explain(response: &ExplainResponse) {
         );
     }
     for consumer in &response.consumers {
-        println!("consumer  {}  {} refs", consumer.path, consumer.refs);
+        let _ = writeln!(out, "consumer  {}  {} refs", consumer.path, consumer.refs);
     }
     for test in &response.tests {
-        println!("test      {}  {} refs", test.path, test.refs);
+        let _ = writeln!(out, "test      {}  {} refs", test.path, test.refs);
     }
     for commit in &response.history {
-        println!(
+        let _ = writeln!(
+            out,
             "history   {}  {}  {}",
             commit.short, commit.date, commit.subject
         );
     }
+    out
 }
 
 fn run_status(args: StatusArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
     let index = ensure_index(&repo)?;
     let summary = index.summary();
-    if args.json {
-        return print_json(&summary);
-    }
-    println!("repo: {}", summary.root);
-    print_index_summary(&summary);
-    Ok(())
+    let text = format!("repo: {}\n{}", summary.root, render_index_summary(&summary));
+    emit(format, &summary, &text)
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -781,6 +873,7 @@ where
 }
 
 fn run_bench(args: BenchArgs) -> Result<()> {
+    let format = args.output.resolve()?;
     if args.iterations == 0 {
         bail!("--iterations must be at least 1");
     }
@@ -831,34 +924,37 @@ fn run_bench(args: BenchArgs) -> Result<()> {
         "refs_ms": refs,
         "context_ms": context,
     });
-    if args.json {
-        return print_json(&report);
-    }
-    println!(
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
         "bench · {} files · {} symbols · {} refs · {} iterations",
         format_number(index.files.len()),
         format_number(index.symbols.len()),
         format_number(index.refs.len()),
         args.iterations
     );
-    println!(
+    let _ = writeln!(
+        text,
         "cold index   {:>8.2} ms  (build_ms reported by index: {})",
         cold_ms, index.build_ms
     );
-    println!(
+    let _ = writeln!(
+        text,
         "search       {:>8.3} ms p50  {:>8.3} ms p95",
         search.p50_ms, search.p95_ms
     );
-    println!(
+    let _ = writeln!(
+        text,
         "refs         {:>8.3} ms p50  {:>8.3} ms p95",
         refs.p50_ms, refs.p95_ms
     );
-    println!(
+    let _ = writeln!(
+        text,
         "context      {:>8.3} ms p50  {:>8.3} ms p95  (task-only, no git diff)",
         context.p50_ms, context.p95_ms
     );
-    println!("query: {chosen} · task: {task}");
-    Ok(())
+    let _ = writeln!(text, "query: {chosen} · task: {task}");
+    emit(format, &report, &text)
 }
 
 /// Reusable JSON-Schema properties for revision selectors.

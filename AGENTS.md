@@ -5,7 +5,9 @@ reading code.
 
 ## Before you edit
 
-Call `context` with the task, a revision or an inline diff:
+Call `context` with the task, a revision or an inline diff. MCP tools default
+to JSON; pass `format: "toon"` when token cost matters, or `format: "text"` for
+the human renderer.
 
 ```json
 {"task": "fix retry billing", "budget": 8000, "rev": "HEAD"}

@@ -77,9 +77,11 @@ ignores the local cache in `.gitignore`; even without `init`, the engine adds
 ```
 
 Tools: `context`, `search`, `refs`, `changed`, `impact`, `explain`, `status` and
-`refresh`. The server holds a warm index in memory. The worst-case first call
-builds the index once; **call `refresh` after editing files** so the warm index
-is current. See [examples/mcp-config.json](examples/mcp-config.json).
+`refresh`. Every tool accepts `format: "json"` (default), `"toon"` for
+token-efficient output, or `"text"` for the human renderer. The server holds a
+warm index in memory. The worst-case first call builds the index once; **call
+`refresh` after editing files** so the warm index is current. See
+[examples/mcp-config.json](examples/mcp-config.json).
 
 ## Commands
 
@@ -96,6 +98,33 @@ is current. See [examples/mcp-config.json](examples/mcp-config.json).
 | `prost status` | Index counts and parse coverage |
 | `prost bench` | Micro-benchmark the engine on this repo |
 | `prost mcp serve` | MCP over stdio for any harness |
+
+### Output: text, JSON or TOON
+
+CLI commands default to human text; MCP tools default to JSON. Every data
+command accepts `--format text|json|toon` and keeps `--json` as a shorthand for
+`--format json`. `agent` is an alias for TOON and `human` is an alias for text.
+
+```bash
+prost context "fix retry billing"                 # human text
+prost context "fix retry billing" --format json   # same object as MCP
+prost context "fix retry billing" --format toon   # fewer tokens
+prost refs retryPayment --json                    # shorthand
+```
+
+TOON is the Token-Oriented Object Notation used by cdiff's agent outputs. It is
+the same structured response as JSON, encoded for model consumption:
+
+```text
+query: retryPayment
+mode: exact
+total: 1
+hits[1]{id,kind,path,symbol{name,kind,signature,uid,is_public},line,role,score}:
+  ...
+```
+
+Text output is for people and is not intended to be parsed; JSON and TOON are
+the machine surfaces. Structured formats include the coverage ledger.
 
 ### Revisions: commits, ranges, branches, PRs, dates
 
@@ -248,7 +277,7 @@ worktree / git refs
 - **Reuses cdiff** at commit `e369578` (MIT). Four crates are vendored under
   `vendor/` with package names changed; see [vendor/README.md](vendor/README.md).
 - **Protocol**: `prost.context/1` packages. The reference transport is MCP
-  stdio (`2024-11-05`); CLI `--json` emits the same structures. A separate
+  stdio (`2024-11-05`); CLI `--format json` or `--format toon` emits the same structures. A separate
   JSON-RPC/HTTP binding is future work.
 
 More detail: [docs/architecture.md](docs/architecture.md) and

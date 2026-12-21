@@ -9,9 +9,14 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use prost_core::{ContextRequest, Index, RevisionSpec};
 use prost_engine::Repo;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::{revision_from_parts, revision_property_map};
+use crate::{
+    render_changed, render_context, render_explain, render_impact, render_index_summary,
+    render_refs, render_search, render_structured, revision_from_parts, revision_property_map,
+    OutputFormat,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -111,7 +116,7 @@ fn handle(server: &mut Server, message: Value) -> Option<Value> {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "prost", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration. Use changed(...) for semantic diffs. Call refresh after editing files so the warm index is current."
+            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration. Use changed(...) for semantic diffs. Call refresh after editing files so the warm index is current. Tool output defaults to JSON; pass format=toon for token efficiency or format=text for human-readable text."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -153,27 +158,47 @@ fn tool_error(message: impl Into<String>) -> Value {
     })
 }
 
-fn tool_ok(value: &Value) -> Value {
+fn tool_text(text: String) -> Value {
     json!({
-        "content": [{"type": "text", "text": serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())}],
+        "content": [{"type": "text", "text": text}],
         "isError": false
     })
 }
 
+fn tool_format(arguments: &Value) -> Result<OutputFormat> {
+    OutputFormat::parse(opt_str(arguments, "format")?.unwrap_or("json"))
+}
+
+fn tool_result<T: Serialize>(
+    format: OutputFormat,
+    response: &T,
+    text: impl FnOnce() -> String,
+) -> Result<Value> {
+    let rendered = match format {
+        OutputFormat::Text => text(),
+        _ => render_structured(format, response)?,
+    };
+    Ok(tool_text(rendered))
+}
+
 fn call_tool(server: &mut Server, name: &str, arguments: &Value) -> Value {
+    let format = match tool_format(arguments) {
+        Ok(format) => format,
+        Err(error) => return tool_error(format!("{error:#}")),
+    };
     let result = match name {
-        "context" => tool_context(server, arguments),
-        "search" => tool_search(server, arguments),
-        "refs" => tool_refs(server, arguments),
-        "changed" => tool_changed(server, arguments),
-        "impact" => tool_impact(server, arguments),
-        "explain" => tool_explain(server, arguments),
-        "status" => tool_status(server, arguments),
-        "refresh" => tool_refresh(server, arguments),
+        "context" => tool_context(server, arguments, format),
+        "search" => tool_search(server, arguments, format),
+        "refs" => tool_refs(server, arguments, format),
+        "changed" => tool_changed(server, arguments, format),
+        "impact" => tool_impact(server, arguments, format),
+        "explain" => tool_explain(server, arguments, format),
+        "status" => tool_status(server, arguments, format),
+        "refresh" => tool_refresh(server, arguments, format),
         _ => Err(anyhow!("unknown tool `{name}`")),
     };
     match result {
-        Ok(value) => tool_ok(&value),
+        Ok(value) => value,
         Err(error) => tool_error(format!("{error:#}")),
     }
 }
@@ -229,7 +254,7 @@ fn revision_from_args(arguments: &Value) -> Result<Option<RevisionSpec>> {
     )
 }
 
-fn tool_context(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_context(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let task = opt_str(arguments, "task")?.unwrap_or("").to_string();
     let diff = opt_str(arguments, "diff")?.map(str::to_string);
     let no_diff = opt_bool(arguments, "no_diff")?.unwrap_or(false);
@@ -255,67 +280,82 @@ fn tool_context(server: &mut Server, arguments: &Value) -> Result<Value> {
     };
     server.with_index(|repo, index| {
         let response = repo.context(index, &request)?;
-        Ok(serde_json::to_value(response)?)
+        tool_result(format, &response, || render_context(&response))
     })
 }
 
-fn tool_search(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_search(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let query = opt_str(arguments, "query")?.ok_or_else(|| anyhow!("`query` is required"))?;
     let limit = opt_usize(arguments, "limit")?.unwrap_or(20);
     server.with_index(|repo, index| {
         let response = repo.search(index, query, limit)?;
-        Ok(serde_json::to_value(response)?)
+        tool_result(format, &response, || render_search(&response))
     })
 }
 
-fn tool_refs(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_refs(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let symbol = opt_str(arguments, "symbol")?.ok_or_else(|| anyhow!("`symbol` is required"))?;
     let limit = opt_usize(arguments, "limit")?.unwrap_or(100);
     server.with_index(|repo, index| {
         let response = repo.refs(index, symbol, limit)?;
-        Ok(serde_json::to_value(response)?)
+        tool_result(format, &response, || render_refs(&response))
     })
 }
 
-fn tool_changed(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_changed(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let explicit = revision_from_args(arguments)?;
     let Some(spec) = explicit.or_else(|| server.repo.default_revision()) else {
         bail!("no commits yet; nothing to compare");
     };
     let summary = server.repo.changed(&spec)?;
-    Ok(serde_json::to_value(summary)?)
+    tool_result(format, &summary, || render_changed(&summary))
 }
 
-fn tool_impact(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_impact(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let symbol = opt_str(arguments, "symbol")?.ok_or_else(|| anyhow!("`symbol` is required"))?;
     server.with_index(|repo, index| {
         let response = repo.impact(index, symbol)?;
-        Ok(serde_json::to_value(response)?)
+        tool_result(format, &response, || render_impact(&response))
     })
 }
 
-fn tool_explain(server: &mut Server, arguments: &Value) -> Result<Value> {
+fn tool_explain(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
     let symbol = opt_str(arguments, "symbol")?.ok_or_else(|| anyhow!("`symbol` is required"))?;
     server.with_index(|repo, index| {
         let response = repo.explain(index, symbol)?;
-        Ok(serde_json::to_value(response)?)
+        tool_result(format, &response, || render_explain(&response))
     })
 }
 
-fn tool_status(server: &mut Server, _arguments: &Value) -> Result<Value> {
-    server.with_index(|_, index| Ok(serde_json::to_value(index.summary())?))
+fn tool_status(server: &mut Server, _arguments: &Value, format: OutputFormat) -> Result<Value> {
+    server.with_index(|_, index| {
+        let summary = index.summary();
+        tool_result(format, &summary, || render_index_summary(&summary))
+    })
 }
 
-fn tool_refresh(server: &mut Server, _arguments: &Value) -> Result<Value> {
+fn tool_refresh(server: &mut Server, _arguments: &Value, format: OutputFormat) -> Result<Value> {
     let summary = server.refresh()?;
-    Ok(serde_json::to_value(summary)?)
+    tool_result(format, &summary, || render_index_summary(&summary))
 }
 
 fn revision_props() -> Map<String, Value> {
     revision_property_map()
 }
 
-fn tool_with_revision_properties(mut tool: Value, extra: Map<String, Value>) -> Value {
+fn format_props() -> Map<String, Value> {
+    Map::from_iter([(
+        "format".to_string(),
+        json!({
+            "type": "string",
+            "enum": ["text", "json", "toon"],
+            "default": "json",
+            "description": "Output format. Default json. Use toon for token efficiency or text for human-readable output."
+        }),
+    )])
+}
+
+fn tool_with_properties(mut tool: Value, extra: Map<String, Value>) -> Value {
     if let Some(properties) = tool
         .get_mut("inputSchema")
         .and_then(|schema| schema.get_mut("properties"))
@@ -343,15 +383,16 @@ fn tools() -> Vec<Value> {
             }
         }
     });
-    context = tool_with_revision_properties(context, revision_props());
+    context = tool_with_properties(context, revision_props());
+    context = tool_with_properties(context, format_props());
     let mut changed = json!({
         "name": "changed",
         "description": "Semantic changes for a commit, range, branch, PR or date window. Uses cdiff's index-backed semantic diff. Defaults to HEAD..worktree.",
         "inputSchema": {"type": "object", "properties": {}}
     });
-    changed = tool_with_revision_properties(changed, revision_props());
-    vec![
-        context,
+    changed = tool_with_properties(changed, revision_props());
+    changed = tool_with_properties(changed, format_props());
+    let search = tool_with_properties(
         json!({
             "name": "search",
             "description": "Search indexed declaration names, qualified names and file paths. Fast symbol lookup, not semantic search.",
@@ -364,6 +405,9 @@ fn tools() -> Vec<Value> {
                 "required": ["query"]
             }
         }),
+        format_props(),
+    );
+    let refs = tool_with_properties(
         json!({
             "name": "refs",
             "description": "Find references to a declaration. Sites are classified code, comment, string or doc. The index is lexical; same-named declarations share sites and missing references are a bounded result, not proof.",
@@ -376,7 +420,9 @@ fn tools() -> Vec<Value> {
                 "required": ["symbol"]
             }
         }),
-        changed,
+        format_props(),
+    );
+    let impact = tool_with_properties(
         json!({
             "name": "impact",
             "description": "Blast radius for a declaration: definitions, consumer files and test files, with reference counts.",
@@ -388,6 +434,9 @@ fn tools() -> Vec<Value> {
                 "required": ["symbol"]
             }
         }),
+        format_props(),
+    );
+    let explain = tool_with_properties(
         json!({
             "name": "explain",
             "description": "Explain a declaration: definitions, reference counts, consumer/test files and recent commits touching its file.",
@@ -399,15 +448,25 @@ fn tools() -> Vec<Value> {
                 "required": ["symbol"]
             }
         }),
+        format_props(),
+    );
+    let status = tool_with_properties(
         json!({
             "name": "status",
             "description": "Show index counts, parse coverage and the indexed HEAD.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
+        format_props(),
+    );
+    let refresh = tool_with_properties(
         json!({
             "name": "refresh",
             "description": "Rebuild the index from the current working tree. Call after editing files so subsequent context calls are fresh.",
             "inputSchema": {"type": "object", "properties": {}}
         }),
+        format_props(),
+    );
+    vec![
+        context, search, refs, changed, impact, explain, status, refresh,
     ]
 }

@@ -15,6 +15,9 @@
   second independent harness.
 - Removed noisy file-level consumer snippets from non-test files that already
   expose a parsed caller.
+- Added `--format text|json|toon` to every CLI data command and a per-tool
+  `format` argument to MCP. `--json` remains the shorthand for JSON; `agent` and
+  `human` are aliases. MCP defaults to JSON and CLI defaults to text.
 
 ## v0.1.0 — 2026-12-21
 

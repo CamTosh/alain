@@ -132,8 +132,10 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
 
 ## Protocol surfaces
 
-- **CLI** (`prost ... --json`) and **MCP** (`prost mcp serve`) share the same
-  Rust structs. MCP adds JSON-RPC framing and tool schemas, not a second engine.
+- **CLI** (`prost ... --format text|json|toon`) and **MCP** (`prost mcp serve`)
+  share the same Rust structs and human renderers. MCP adds JSON-RPC framing and
+  tool schemas, not a second engine. Text is the CLI default; JSON is the MCP
+  default; TOON is an opt-in token-efficient encoding.
 - Protocol string: `prost.context/1`.
 - MCP protocol version: `2024-11-05`.
 - The MCP server caches the index in memory. `refresh` rebuilds it; `status`
