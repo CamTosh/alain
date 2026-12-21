@@ -11,7 +11,8 @@ the human renderer.
 
 On first use of a repository, `prost index --full --fetch-prs` builds the
 current tree, full commit/PR history and prints one combined summary. Omit
-`--fetch-prs` for a strictly local run.
+`--fetch-prs` for a strictly local run. Index commands print live steps and ETA
+on stderr; add `--no-progress` when capturing logs or structured stdout.
 
 ```json
 {"task": "fix retry billing", "budget": 8000, "rev": "HEAD"}

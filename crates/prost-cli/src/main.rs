@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -15,7 +16,7 @@ use prost_core::{
     HistorySummary, ImpactResponse, Index, IndexSummary, ProjectIndexSummary, RefsResponse,
     RevisionSpec, SearchResponse,
 };
-use prost_engine::Repo;
+use prost_engine::{ProgressEvent, ProgressSink, Repo};
 use serde::Serialize;
 
 const MAX_INLINE_DIFF_BYTES: usize = 8 * 1024 * 1024;
@@ -189,6 +190,9 @@ struct IndexArgs {
     /// Print nothing on success (text output only).
     #[arg(long)]
     quiet: bool,
+    /// Do not print step, progress or ETA lines to stderr.
+    #[arg(long)]
+    no_progress: bool,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -317,6 +321,9 @@ struct HistoryIndexArgs {
     /// Fetch PR metadata via gh and missing PR head objects (network access).
     #[arg(long)]
     fetch_prs: bool,
+    /// Do not print step, progress or ETA lines to stderr.
+    #[arg(long)]
+    no_progress: bool,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -447,17 +454,269 @@ fn run_init(args: InitArgs) -> Result<()> {
     Ok(())
 }
 
+struct PhaseProgress {
+    total: usize,
+    done: usize,
+    started: Instant,
+    last_time: Instant,
+    last_print: Instant,
+    rate: f64,
+}
+
+impl PhaseProgress {
+    fn new(total: usize) -> Self {
+        let now = Instant::now();
+        Self {
+            total,
+            done: 0,
+            started: now,
+            last_time: now,
+            last_print: now,
+            rate: 0.0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ProgressState {
+    tree: Option<PhaseProgress>,
+    references: Option<PhaseProgress>,
+    commits: Option<PhaseProgress>,
+}
+
+struct ProgressPrinter {
+    total_steps: usize,
+    tree_step: Option<usize>,
+    history_step: Option<usize>,
+    state: Mutex<ProgressState>,
+}
+
+impl ProgressPrinter {
+    fn new(total_steps: usize, tree_step: Option<usize>, history_step: Option<usize>) -> Self {
+        Self {
+            total_steps,
+            tree_step,
+            history_step,
+            state: Mutex::new(ProgressState::default()),
+        }
+    }
+
+    fn step(&self, step: usize) -> String {
+        format!("[step {step}/{}]", self.total_steps)
+    }
+
+    fn print_phase(
+        &self,
+        step: Option<usize>,
+        label: &str,
+        phase: &mut PhaseProgress,
+        done: usize,
+    ) {
+        if done < phase.done {
+            return;
+        }
+        let now = Instant::now();
+        let delta_time = now.duration_since(phase.last_time).as_secs_f64();
+        let delta_done = done.saturating_sub(phase.done) as f64;
+        if delta_time > 0.0 && delta_done > 0.0 {
+            let instant_rate = delta_done / delta_time;
+            phase.rate = if phase.rate > 0.0 {
+                phase.rate * 0.7 + instant_rate * 0.3
+            } else {
+                instant_rate
+            };
+        }
+        phase.done = done;
+        phase.last_time = now;
+        if phase.rate <= 0.0 && done > 0 {
+            let elapsed = now.duration_since(phase.started).as_secs_f64();
+            if elapsed > 0.0 {
+                phase.rate = done as f64 / elapsed;
+            }
+        }
+        let elapsed = now.duration_since(phase.started).as_secs_f64();
+        let remaining = phase.total.saturating_sub(done);
+        let eta = if phase.rate > 0.0 {
+            remaining as f64 / phase.rate
+        } else {
+            0.0
+        };
+        let percent = if phase.total == 0 {
+            100
+        } else {
+            (done as f64 * 100.0 / phase.total as f64).round() as usize
+        };
+        let is_final = done >= phase.total;
+        if !is_final && now.duration_since(phase.last_print).as_millis() < 250 {
+            return;
+        }
+        phase.last_print = now;
+        let Some(step) = step else {
+            return;
+        };
+        eprintln!(
+            "{} {label} {done}/{} · {percent}% · {}/s · elapsed {} · ETA {}",
+            self.step(step),
+            phase.total,
+            format_rate(phase.rate),
+            format_duration(elapsed),
+            if phase.rate > 0.0 {
+                format_duration(eta)
+            } else {
+                "…".to_string()
+            }
+        );
+    }
+}
+
+impl ProgressSink for ProgressPrinter {
+    fn emit(&self, event: ProgressEvent) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match event {
+            ProgressEvent::FilesDiscovered { total } => {
+                state.tree = Some(PhaseProgress::new(total));
+                if let Some(step) = self.tree_step {
+                    eprintln!("{} files found: {}", self.step(step), format_number(total));
+                }
+            }
+            ProgressEvent::FilesProcessed { done, total } => {
+                let phase = state.tree.get_or_insert_with(|| PhaseProgress::new(total));
+                self.print_phase(self.tree_step, "files", phase, done);
+            }
+            ProgressEvent::ReferencesStarted { total } => {
+                state.references = Some(PhaseProgress::new(total));
+                if let Some(step) = self.tree_step {
+                    eprintln!(
+                        "{} scanning references: {} files",
+                        self.step(step),
+                        format_number(total)
+                    );
+                }
+            }
+            ProgressEvent::ReferencesProcessed { done, total } => {
+                let phase = state
+                    .references
+                    .get_or_insert_with(|| PhaseProgress::new(total));
+                self.print_phase(self.tree_step, "reference files", phase, done);
+            }
+            ProgressEvent::HistoryRefs { count } => {
+                if let Some(step) = self.history_step {
+                    eprintln!(
+                        "{} git refs found: {}",
+                        self.step(step),
+                        format_number(count)
+                    );
+                }
+            }
+            ProgressEvent::PullRequestsFinding => {
+                if let Some(step) = self.history_step {
+                    eprintln!("{} grabbing GitHub pull requests…", self.step(step));
+                }
+            }
+            ProgressEvent::PullRequestsFound { count } => {
+                if let Some(step) = self.history_step {
+                    eprintln!(
+                        "{} pull requests found: {}",
+                        self.step(step),
+                        format_number(count)
+                    );
+                }
+            }
+            ProgressEvent::CommitsCounting => {
+                if let Some(step) = self.history_step {
+                    eprintln!("{} counting commits…", self.step(step));
+                }
+            }
+            ProgressEvent::CommitsFound { count } => {
+                state.commits = Some(PhaseProgress::new(count));
+                if let Some(step) = self.history_step {
+                    eprintln!(
+                        "{} commits found: {}",
+                        self.step(step),
+                        format_number(count)
+                    );
+                }
+            }
+            ProgressEvent::CommitsProcessed { done, total } => {
+                let phase = state
+                    .commits
+                    .get_or_insert_with(|| PhaseProgress::new(total));
+                self.print_phase(self.history_step, "commits", phase, done);
+            }
+        }
+    }
+}
+
+fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0s".to_string();
+    }
+    if seconds < 0.1 {
+        return "<0.1s".to_string();
+    }
+    if seconds < 10.0 {
+        return format!("{seconds:.1}s");
+    }
+    let seconds = seconds.round() as u64;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3_600 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else if seconds < 86_400 {
+        format!("{}h {:02}m", seconds / 3_600, (seconds % 3_600) / 60)
+    } else {
+        format!("{}d {:02}h", seconds / 86_400, (seconds % 86_400) / 3_600)
+    }
+}
+
+fn print_step(step: usize, total: usize, label: &str) {
+    eprintln!("step {step}/{total} · {label}");
+}
+
+fn print_analysis(repo: &Repo) {
+    eprintln!("  repo {}", repo.root().display());
+    eprintln!("  workers {}", rayon::current_num_threads());
+}
+
 fn run_index(args: IndexArgs) -> Result<()> {
     let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
+    let show_progress = !args.no_progress && !args.quiet;
+
     if args.full || args.fetch_prs {
-        let summary = repo.index_project(args.fetch_prs)?;
+        if show_progress {
+            print_step(1, 4, "analyzing repository");
+            print_analysis(&repo);
+            print_step(2, 4, "indexing working tree (parallel)");
+            print_step(3, 4, "indexing history (parallel)");
+        }
+        let printer = ProgressPrinter::new(4, Some(2), Some(3));
+        let summary = repo.index_project_with_progress(
+            args.fetch_prs,
+            if show_progress { Some(&printer) } else { None },
+        )?;
+        if show_progress {
+            print_step(4, 4, "writing summary");
+        }
         if args.quiet && format == OutputFormat::Text {
             return Ok(());
         }
         return emit(format, &summary, &render_project_summary(&summary));
     }
-    let index = repo.index()?;
+
+    if show_progress {
+        print_step(1, 3, "analyzing repository");
+        print_analysis(&repo);
+        print_step(2, 3, "indexing working tree");
+    }
+    let printer = ProgressPrinter::new(3, Some(2), None);
+    let index = repo.index_with_progress(if show_progress { Some(&printer) } else { None })?;
+    if show_progress {
+        print_step(3, 3, "writing summary");
+    }
     let summary = index.summary();
     if format != OutputFormat::Text {
         return emit(format, &summary, "");
@@ -1137,7 +1396,20 @@ fn run_history(args: HistoryArgs) -> Result<()> {
         HistoryCommand::Index(args) => {
             let format = args.output.resolve()?;
             let repo = Repo::open(&args.repo.repo)?;
-            let index = repo.build_history_index(args.fetch_prs)?;
+            let show_progress = !args.no_progress;
+            if show_progress {
+                print_step(1, 3, "analyzing repository");
+                print_analysis(&repo);
+                print_step(2, 3, "indexing history");
+            }
+            let printer = ProgressPrinter::new(3, None, Some(2));
+            let index = repo.build_history_index_with_progress(
+                args.fetch_prs,
+                if show_progress { Some(&printer) } else { None },
+            )?;
+            if show_progress {
+                print_step(3, 3, "writing summary");
+            }
             let summary = index.summary();
             let text = format!(
                 "{}\nhistory: {}",

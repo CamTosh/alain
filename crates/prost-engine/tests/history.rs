@@ -1,8 +1,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 
-use prost_engine::Repo;
+use prost_engine::{ProgressEvent, ProgressSink, Repo};
 use tempfile::TempDir;
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -76,6 +77,7 @@ fn history_index_reaches_roots_branches_tags_and_local_pr_refs() {
     assert_eq!(summary.tags, 1);
     assert_eq!(summary.pull_requests, 1);
     assert_eq!(summary.pull_refs, 1);
+    assert_eq!(index.commits.first().unwrap().subject, "initial root");
     assert!(index.commits.iter().any(|commit| commit.oid == root_commit
         && commit.is_root()
         && commit
@@ -189,4 +191,59 @@ fn project_index_summary_combines_tree_and_history() {
     assert!(!summary.fetch_prs);
     assert!(summary.files_per_second >= 0.0);
     assert!(summary.symbols_per_second >= 0.0);
+}
+
+#[derive(Default)]
+struct CollectProgress(Mutex<Vec<ProgressEvent>>);
+
+impl ProgressSink for CollectProgress {
+    fn emit(&self, event: ProgressEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn project_index_emits_progress_counts() {
+    let (temp, _, _) = fixture();
+    let repo = Repo::open(temp.path()).unwrap();
+    let sink = CollectProgress::default();
+    let summary = repo
+        .index_project_with_progress(false, Some(&sink))
+        .unwrap();
+    let events = sink.0.lock().unwrap();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::FilesDiscovered { total } if *total > 0
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::FilesProcessed { done, total } if done == total && *total > 0
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::ReferencesStarted { total } if *total > 0
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::ReferencesProcessed { done, total } if done == total
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::HistoryRefs { count } if *count > 0
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::PullRequestsFound { count } if *count == 1
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::CommitsFound { count } if *count == 4
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::CommitsProcessed { done, total } if done == total
+    )));
+    assert_eq!(summary.history.commits, 4);
+    let index = repo.load_history_index().unwrap();
+    assert_eq!(index.commits.first().unwrap().subject, "initial root");
 }

@@ -9,6 +9,7 @@ mod context;
 mod git;
 mod history;
 mod indexer;
+mod progress;
 mod query;
 mod refscan;
 
@@ -28,6 +29,7 @@ pub use config::{
     STATUS_FILE,
 };
 pub use context::changed;
+pub use progress::{ProgressEvent, ProgressSink};
 pub use query::REFERENCE_SEMANTICS;
 
 /// A repository rooted at the git top level.
@@ -76,13 +78,23 @@ impl Repo {
 
     /// Build a cold index without writing it to disk.
     pub fn build_index(&self) -> Result<Index> {
-        indexer::build(&self.root, &self.config)
+        self.build_index_with_progress(None)
+    }
+
+    /// Build the current-tree index with optional file progress.
+    pub fn build_index_with_progress(&self, progress: Option<&dyn ProgressSink>) -> Result<Index> {
+        indexer::build_with_progress(&self.root, &self.config, progress)
     }
 
     /// Build and persist the index.
     pub fn index(&self) -> Result<Index> {
+        self.index_with_progress(None)
+    }
+
+    /// Build and persist the current-tree index with optional file progress.
+    pub fn index_with_progress(&self, progress: Option<&dyn ProgressSink>) -> Result<Index> {
         git::ensure_local_exclude(&self.root, ".prost/")?;
-        let index = self.build_index()?;
+        let index = self.build_index_with_progress(progress)?;
         indexer::save(&self.root, &index)?;
         Ok(index)
     }
@@ -139,8 +151,17 @@ impl Repo {
     /// reachable from every local ref. `fetch_prs` explicitly opts into GitHub
     /// CLI metadata and fetching missing PR head objects.
     pub fn build_history_index(&self, fetch_prs: bool) -> Result<HistoryIndex> {
+        self.build_history_index_with_progress(fetch_prs, None)
+    }
+
+    /// History build with optional progress events for CLI rendering.
+    pub fn build_history_index_with_progress(
+        &self,
+        fetch_prs: bool,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<HistoryIndex> {
         git::ensure_local_exclude(&self.root, ".prost/")?;
-        history::build(&self.root, fetch_prs)
+        history::build_with_progress(&self.root, fetch_prs, progress)
     }
 
     pub fn load_history_index(&self) -> Result<HistoryIndex> {
@@ -161,6 +182,15 @@ impl Repo {
     /// `fetch_prs` explicitly opts into GitHub PR metadata and missing PR head
     /// objects. The returned summary is the one printed by `prost index --full`.
     pub fn index_project(&self, fetch_prs: bool) -> Result<ProjectIndexSummary> {
+        self.index_project_with_progress(fetch_prs, None)
+    }
+
+    /// Full project build with optional progress events from both workers.
+    pub fn index_project_with_progress(
+        &self,
+        fetch_prs: bool,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<ProjectIndexSummary> {
         let started = Instant::now();
         git::ensure_local_exclude(&self.root, ".prost/")?;
         // The tree build is Rayon-parallel and the history build is dominated by
@@ -172,13 +202,13 @@ impl Repo {
                 let config = &self.config;
                 let current = scope.spawn(move || -> Result<(u64, Index)> {
                     let started = Instant::now();
-                    let index = indexer::build(root, config)?;
+                    let index = indexer::build_with_progress(root, config, progress)?;
                     indexer::save(root, &index)?;
                     Ok((started.elapsed().as_millis() as u64, index))
                 });
                 let history = scope.spawn(move || -> Result<(u64, HistoryIndex)> {
                     let started = Instant::now();
-                    let index = history::build(root, fetch_prs)?;
+                    let index = history::build_with_progress(root, fetch_prs, progress)?;
                     Ok((started.elapsed().as_millis() as u64, index))
                 });
                 let current = current

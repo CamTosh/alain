@@ -22,6 +22,13 @@ prost history search "src/db.ts" --limit 10 --format toon
 is printed at the end (use `--format json` or `--format toon` for the typed
 `ProjectIndexSummary`).
 
+`prost index` and `prost history index` stream numbered steps, counts and a live
+ETA to stderr by default. The history stage reports git refs, PR discovery, the
+commit count and commit progress; the tree stage reports files and reference
+scanning. ETA is recalculated from the observed rate and tree/history run in
+parallel, so their lines can interleave. `--no-progress` silences the step lines
+without changing stdout.
+
 The same index is readable through MCP as `history_status` and
 `history_search`; building it remains an explicit CLI action.
 

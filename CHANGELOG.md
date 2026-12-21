@@ -42,6 +42,11 @@
   and history indexes and prints a combined `ProjectIndexSummary` with files,
   lines, symbols, refs, commits, PRs, refs, timings, throughput and disk usage.
   `--fetch-prs` implies `--full`; JSON and TOON output are supported.
+- Added live step progress and ETA on stderr for `index` and `history index`:
+  candidate files, parsed files, reference scans, git refs, PR discovery, commit
+  count and commit processing. ETAs are recomputed from observed throughput;
+  `--no-progress` silences the stream. When progress is enabled, history log
+  output is streamed and the index order is restored afterward.
 - The full build overlaps the Rayon-parallel tree index with the history
   build, derives the GitHub slug from the git remote instead of an extra `gh`
   call, and batch-checks PR head/base objects in one `git cat-file` process.

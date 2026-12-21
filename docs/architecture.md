@@ -151,6 +151,23 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
   ranking and sharded query work uses the same worker pool. A request is never
   allowed to observe a half-updated current-tree index.
 
+## Progress and streaming
+
+- `prost index` and `prost history index` send numbered steps, counts and live
+  ETA to **stderr**; stdout remains the normal text/JSON/TOON output. Use
+  `--no-progress` to suppress the step stream.
+- Tree workers report file parsing and reference scanning progress. The history
+  worker reports git refs, GitHub PR discovery, commit count and commit parsing.
+- With progress enabled, history streams `git log` (no `--reverse`, which would
+  buffer the whole walk) and reverses the parsed commit list afterward to keep
+  the oldest-first index order. Without progress, the same command is parsed in
+  one shot and reversed; the extra `git rev-list --count` pass is skipped.
+- ETA is derived at each sample from the observed rate since the phase started,
+  smoothed over recent intervals. Tree and history overlap, so the display
+  shows per-phase ETAs rather than a misleading sum.
+- Progress callbacks are optional. Engine callers that pass `None` pay no count
+  pass and no streaming parser overhead.
+
 ## Protocol surfaces
 
 - **CLI** (`prost ... --format text|json|toon`) and **MCP** (`prost mcp serve`)

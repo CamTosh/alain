@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -25,6 +25,7 @@ use rayon::prelude::*;
 
 use crate::config::{HISTORY_FILE, INDEX_DIR};
 use crate::git;
+use crate::progress::{ProgressEvent, ProgressSink};
 
 const LOG_FORMAT: &str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1d";
 
@@ -386,82 +387,150 @@ fn merge_pr(local: Option<HistoryPullRequest>, github: HistoryPullRequest) -> Hi
     }
 }
 
+fn parse_record(record: &str, warnings: &mut Vec<String>) -> Option<HistoryCommit> {
+    if record.trim().is_empty() {
+        return None;
+    }
+    let end = record.find('\x1d')?;
+    let header = &record[..end];
+    let rest = &record[end + 1..];
+    let mut fields = header.splitn(8, '\x1f');
+    let (
+        Some(oid),
+        Some(parents),
+        Some(author_name),
+        Some(author_email),
+        Some(authored_at),
+        Some(committed_at),
+        Some(subject),
+        Some(body),
+    ) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    )
+    else {
+        warnings.push("skipped a commit with a malformed history record".to_string());
+        return None;
+    };
+    let parents: Vec<String> = parents.split_whitespace().map(str::to_string).collect();
+    let mut files = Vec::new();
+    for line in rest.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let (Some(status), Some(first), third) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if let Some(new_path) = third {
+            files.push(HistoryFileChange {
+                status: status.to_string(),
+                path: new_path.to_string(),
+                old_path: Some(first.to_string()),
+            });
+        } else {
+            files.push(HistoryFileChange {
+                status: status.to_string(),
+                path: first.to_string(),
+                old_path: None,
+            });
+        }
+    }
+    Some(HistoryCommit {
+        oid: oid.to_string(),
+        short: short_oid(oid),
+        parents,
+        author_name: author_name.to_string(),
+        author_email: author_email.to_string(),
+        authored_at: authored_at.to_string(),
+        committed_at: committed_at.to_string(),
+        subject: subject.to_string(),
+        body: body.trim_end().to_string(),
+        files,
+        refs: Vec::new(),
+    })
+}
+
 fn parse_log(output: &[u8], warnings: &mut Vec<String>) -> Vec<HistoryCommit> {
     let text = String::from_utf8_lossy(output);
+    text.split('\x1e')
+        .filter_map(|record| parse_record(record, warnings))
+        .collect()
+}
+
+/// Stream `git log` record by record so the CLI can show commit progress and a
+/// live ETA. The log format starts every record with RS (0x1e), so `read_until`
+/// gives us one complete commit at a time without buffering the whole history.
+fn read_log_streaming(
+    root: &Path,
+    args: &[&str],
+    total: usize,
+    progress: &dyn ProgressSink,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<HistoryCommit>> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to run git log")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("git log did not expose stdout")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("git log did not expose stderr")?;
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut stderr = stderr;
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let mut reader = BufReader::new(stdout);
+    let mut record = Vec::new();
     let mut commits = Vec::new();
-    for record in text.split('\x1e') {
-        if record.trim().is_empty() {
+    let mut done = 0usize;
+    let report_every = (total / 100).max(1);
+    loop {
+        record.clear();
+        let read = reader.read_until(0x1e, &mut record)?;
+        if read == 0 {
+            break;
+        }
+        if record.last() == Some(&0x1e) {
+            record.pop();
+        }
+        if record.is_empty() {
             continue;
         }
-        let Some(end) = record.find('\x1d') else {
-            continue;
-        };
-        let header = &record[..end];
-        let rest = &record[end + 1..];
-        let mut fields = header.splitn(8, '\x1f');
-        let (
-            Some(oid),
-            Some(parents),
-            Some(author_name),
-            Some(author_email),
-            Some(authored_at),
-            Some(committed_at),
-            Some(subject),
-            Some(body),
-        ) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        )
-        else {
-            warnings.push("skipped a commit with a malformed history record".to_string());
-            continue;
-        };
-        let parents: Vec<String> = parents.split_whitespace().map(str::to_string).collect();
-        let mut files = Vec::new();
-        for line in rest.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(3, '\t');
-            let (Some(status), Some(first), third) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if let Some(new_path) = third {
-                files.push(HistoryFileChange {
-                    status: status.to_string(),
-                    path: new_path.to_string(),
-                    old_path: Some(first.to_string()),
-                });
-            } else {
-                files.push(HistoryFileChange {
-                    status: status.to_string(),
-                    path: first.to_string(),
-                    old_path: None,
-                });
+        let text = String::from_utf8_lossy(&record);
+        if let Some(commit) = parse_record(&text, warnings) {
+            commits.push(commit);
+            done += 1;
+            if done == total || done % report_every == 0 {
+                progress.emit(ProgressEvent::CommitsProcessed { done, total });
             }
         }
-        commits.push(HistoryCommit {
-            oid: oid.to_string(),
-            short: short_oid(oid),
-            parents,
-            author_name: author_name.to_string(),
-            author_email: author_email.to_string(),
-            authored_at: authored_at.to_string(),
-            committed_at: committed_at.to_string(),
-            subject: subject.to_string(),
-            body: body.trim_end().to_string(),
-            files,
-            refs: Vec::new(),
-        });
     }
-    commits
+    let status = child.wait().context("failed to finish git log")?;
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        bail!(
+            "git log failed: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        );
+    }
+    Ok(commits)
 }
 
 fn attach_refs(commits: &mut [HistoryCommit], refs: &[HistoryRef]) {
@@ -477,11 +546,18 @@ fn attach_refs(commits: &mut [HistoryCommit], refs: &[HistoryRef]) {
     }
 }
 
-/// Build and persist the complete history index.
-pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
+/// Build and persist the complete history index with optional progress events.
+pub fn build_with_progress(
+    root: &Path,
+    fetch_prs: bool,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<HistoryIndex> {
     let started = Instant::now();
     let head = git::current_head(root)?;
     let refs = list_refs(root)?;
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::HistoryRefs { count: refs.len() });
+    }
     let local = local_prs(&refs);
     let mut warnings = Vec::new();
 
@@ -490,6 +566,9 @@ pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
     let mut extra_heads: Vec<String> = Vec::new();
 
     if fetch_prs {
+        if let Some(progress) = progress {
+            progress.emit(ProgressEvent::PullRequestsFinding);
+        }
         let github = github_prs(root)?;
         let remaining_missing = fetch_missing_pr_objects(root, &github, &mut warnings);
         for pr in github {
@@ -502,6 +581,11 @@ pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
             pr_map.insert(merged.number, merged);
         }
     }
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::PullRequestsFound {
+            count: pr_map.len(),
+        });
+    }
 
     let format_arg = format!("--format={LOG_FORMAT}");
     let mut roots: Vec<&str> = refs
@@ -510,11 +594,29 @@ pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
         .chain(extra_heads.iter().map(String::as_str))
         .collect();
     roots.push(head.as_str());
+
+    // The count is only used for progress. `git log` itself is the authoritative
+    // read; the extra rev-list walk is skipped when progress is disabled.
+    let mut commit_total = None;
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::CommitsCounting);
+        let mut count_args: Vec<&str> = vec!["rev-list", "--count"];
+        count_args.extend(roots.iter().copied());
+        if let Ok(output) = git::run_git(root, &count_args) {
+            if let Ok(count) = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse::<usize>()
+            {
+                commit_total = Some(count);
+                progress.emit(ProgressEvent::CommitsFound { count });
+            }
+        }
+    }
+
     let mut args: Vec<&str> = vec![
         "-c",
         "core.quotePath=false",
         "log",
-        "--reverse",
         "--date-order",
         "--no-color",
         &format_arg,
@@ -534,8 +636,15 @@ pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
             "repository is shallow; history before the shallow boundary is unavailable".to_string(),
         );
     }
-    let output = git::run_git(root, &args)?;
-    let mut commits = parse_log(&output.stdout, &mut warnings);
+    let mut commits = if let (Some(progress), Some(total)) = (progress, commit_total) {
+        read_log_streaming(root, &args, total, progress, &mut warnings)?
+    } else {
+        let output = git::run_git(root, &args)?;
+        parse_log(&output.stdout, &mut warnings)
+    };
+    // Without --reverse, git can stream commits as it walks; restore the
+    // oldest-first index order that the rest of the API expects.
+    commits.reverse();
     attach_refs(&mut commits, &refs);
 
     let mut prs: Vec<HistoryPullRequest> = pr_map.into_values().collect();

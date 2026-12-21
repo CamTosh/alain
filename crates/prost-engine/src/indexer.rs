@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -17,6 +18,7 @@ use rayon::prelude::*;
 
 use crate::config::{Config, INDEX_DIR, INDEX_FILE};
 use crate::git;
+use crate::progress::{ProgressEvent, ProgressSink};
 use crate::refscan;
 
 struct ParsedFile {
@@ -157,16 +159,38 @@ fn process_file(
     })
 }
 
-/// Build a cold index. This does not write to disk; call `save`.
-pub fn build(root: &Path, config: &Config) -> Result<Index> {
+/// Build a cold index and report file-level progress.
+pub fn build_with_progress(
+    root: &Path,
+    config: &Config,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<Index> {
     let started = Instant::now();
     let files = git::list_files(root)?;
     let include = compile_globs(&config.index.include)?;
     let exclude = compile_globs(&config.index.exclude)?;
+    let total = files.len();
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::FilesDiscovered { total });
+    }
+    let done = AtomicUsize::new(0);
+    let report_every = (total / 100).max(1);
 
     let outcomes: Vec<FileOutcome> = files
         .par_iter()
-        .map(|path| process_file(root, path, config, include.as_ref(), exclude.as_ref()))
+        .map(|path| {
+            let outcome = process_file(root, path, config, include.as_ref(), exclude.as_ref());
+            if let Some(progress) = progress {
+                let completed = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if completed == total || completed % report_every == 0 {
+                    progress.emit(ProgressEvent::FilesProcessed {
+                        done: completed,
+                        total,
+                    });
+                }
+            }
+            outcome
+        })
         .collect();
 
     let mut parsed: Vec<ParsedFile> = Vec::new();
@@ -231,14 +255,41 @@ pub fn build(root: &Path, config: &Config) -> Result<Index> {
         .map(|(index, name)| (name.clone(), index as u32))
         .collect();
 
+    let reference_total = indexed_files.len();
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::ReferencesStarted {
+            total: reference_total,
+        });
+    }
+    let references_done = AtomicUsize::new(0);
+    let reference_report_every = (reference_total / 100).max(1);
     let scanned: Vec<Vec<RefSite>> = indexed_files
         .par_iter()
         .enumerate()
         .map(|(file_id, file)| {
             let Some(language) = Language::from_extension(&file.path) else {
+                if let Some(progress) = progress {
+                    let completed = references_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if completed == reference_total || completed % reference_report_every == 0 {
+                        progress.emit(ProgressEvent::ReferencesProcessed {
+                            done: completed,
+                            total: reference_total,
+                        });
+                    }
+                }
                 return Vec::new();
             };
-            refscan::scan(language, &file.source, &name_ids, file_id as u32)
+            let sites = refscan::scan(language, &file.source, &name_ids, file_id as u32);
+            if let Some(progress) = progress {
+                let completed = references_done.fetch_add(1, Ordering::Relaxed) + 1;
+                if completed == reference_total || completed % reference_report_every == 0 {
+                    progress.emit(ProgressEvent::ReferencesProcessed {
+                        done: completed,
+                        total: reference_total,
+                    });
+                }
+            }
+            sites
         })
         .collect();
     let refs: Vec<RefSite> = scanned.into_iter().flatten().collect();

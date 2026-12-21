@@ -121,3 +121,48 @@ fn index_full_prints_the_combined_project_summary() {
     assert!(text.contains("commits"));
     assert!(text.contains("tree"));
 }
+
+#[test]
+fn progress_lines_go_to_stderr_and_no_progress_silences_them() {
+    let temp = fixture();
+    let root = temp.path();
+    let output = Command::new(env!("CARGO_BIN_EXE_prost"))
+        .args(["index", "--full", "--format", "json", "--repo"])
+        .arg(root)
+        .output()
+        .expect("prost");
+    assert!(
+        output.status.success(),
+        "prost failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["history"]["commits"], 2);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("step "));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("step 1/4"));
+    assert!(stderr.contains("step 2/4"));
+    assert!(stderr.contains("step 3/4"));
+    assert!(stderr.contains("step 4/4"));
+    assert!(stderr.contains("files found"));
+    assert!(stderr.contains("commits found"));
+    assert!(stderr.contains("pull requests found"));
+    assert!(stderr.contains("ETA"));
+
+    let quiet = Command::new(env!("CARGO_BIN_EXE_prost"))
+        .args([
+            "index",
+            "--full",
+            "--no-progress",
+            "--format",
+            "json",
+            "--repo",
+        ])
+        .arg(root)
+        .output()
+        .expect("prost");
+    assert!(quiet.status.success());
+    let quiet_stderr = String::from_utf8_lossy(&quiet.stderr);
+    assert!(!quiet_stderr.contains("step "));
+}

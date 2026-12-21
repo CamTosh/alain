@@ -159,10 +159,34 @@ prost index --full --fetch-prs
 prost index --full
 ```
 
-The command builds both indexes and prints one final summary: current files,
-lines, declarations and references; commits, roots, merges, refs and PRs;
-per-index wall time, total time, worker threads, throughput and disk footprint.
-On the reference project the summary looks like:
+The command streams step progress and a live ETA to stderr, then prints one
+final summary: current files, lines, declarations and references; commits,
+roots, merges, refs and PRs; per-index wall time, total time, worker threads,
+throughput and disk footprint. Tree and history run in parallel, so steps 2 and
+3 can interleave; each ETA is recomputed from the observed rate. Use
+`--no-progress` to silence the step lines.
+
+```text
+step 1/4 · analyzing repository
+  repo /path/to/project
+  workers 10
+step 2/4 · indexing working tree (parallel)
+step 3/4 · indexing history (parallel)
+[step 2/4] files found: 615
+[step 3/4] git refs found: 31
+[step 3/4] grabbing GitHub pull requests…
+[step 2/4] files 615/615 · 100% · 1,393/s · elapsed 0.2s · ETA 0s
+[step 2/4] scanning references: 580 files
+[step 2/4] reference files 580/580 · 100% · 29,507/s · elapsed <0.1s · ETA 0s
+[step 3/4] pull requests found: 19
+[step 3/4] counting commits…
+[step 3/4] commits found: 468
+[step 3/4] commits 344/468 · 74% · 32,957/s · elapsed 0.5s · ETA <0.1s
+[step 3/4] commits 468/468 · 100% · 25,232/s · elapsed 0.7s · ETA 0s
+step 4/4 · writing summary
+```
+
+On the reference project the final summary looks like:
 
 ```text
 indexed project /path/to/project
@@ -172,13 +196,15 @@ tree    580 files · 580 parsed · 0 degraded · 33 unsupported · 7,641 symbols
 history 468 commits · 19 pull requests · 31 refs · 7,273 changed files
         1 roots · 21 merges · 16 branches · 15 remotes · 0 tags · 0 PR refs · GitHub PRs fetched
         span 2025-12-26T22:23:26Z → 2026-12-18T16:19:06+01:00
-time    tree 257 ms · history 2154 ms · total 2163 ms · 10 threads
-perf    2,257 files/s · 29,732 symbols/s · 625,043 refs/s · 217 commits/s
+time    tree 244 ms · history 1499 ms · total 1507 ms · 10 threads
+perf    2,377 files/s · 31,316 symbols/s · 658,344 refs/s · 312 commits/s
 disk    10.3 MB tree index · 1.3 MB history index
 ```
 
 `--format json` or `--format toon` emits the same structure as a
-`ProjectIndexSummary`.
+`ProjectIndexSummary`; progress lines stay on stderr, so stdout remains valid
+machine output.
+
 ### Full history: every commit and PR
 
 `prost history index` walks every commit reachable from every branch, remote
@@ -313,7 +339,7 @@ cdiff.
 | Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
 | 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,260 ms** | **0.001 ms** | **0.136 ms** | **1.25 ms** |
-| Prost's own repo at v0.1 (205 files · 3,555 symbols · 49,216 refs) | **95 ms** | **0.014 ms** | **0.820 ms** | **1.10 ms** |
+| Prost's own repo at v0.1 (206 files · 3,597 symbols · 50,411 refs) | **89 ms** | **0.014 ms** | **0.867 ms** | **1.11 ms** |
 
 The cold index measurement includes parallel parsing, declaration extraction and
 the global identifier scan; `prost index` adds the cache write on top of that.
@@ -329,10 +355,10 @@ deterministic top-K merges). On the 1M-line corpus, `--threads 1` takes ~7.9 s
 to index and `--threads 10` takes ~1.23 s; the scaling table is in
 [docs/benchmarks.md](docs/benchmarks.md).
 
-A real 615-file project: current-tree index in 257 ms (580 parsed files, 138,725
-lines, 7,641 declarations, 160,636 references), full history in 2.15 s (468
+A real 615-file project: current-tree index in 244 ms (580 parsed files, 138,725
+lines, 7,641 declarations, 160,636 references), full history in 1.50 s (468
 project commits across 31 refs, 19 PRs, 7,273 changed file paths) including
-GitHub PR metadata; 2.16 s engine total, with tree and history overlapping, on
+GitHub PR metadata; 1.51 s engine total, with tree and history overlapping, on
 10 worker threads. Stashes are excluded from project history; details and the
 CPU-utilization note are in [docs/benchmarks.md](docs/benchmarks.md).
 

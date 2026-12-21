@@ -54,14 +54,14 @@ merge is deterministic. Above ten threads the machine has no more cores to give.
 
 ## Prost repository
 
-At v0.1 (205 files, 3,555 declarations, 49,216 references):
+At v0.1 (206 files, 3,597 declarations, 50,411 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 95 ms |
+| Cold index | 89 ms |
 | Search, exact name | 0.014 ms p50 |
-| Refs | 0.820 ms p50 |
-| Context, task-only | 1.10 ms p50 |
+| Refs | 0.867 ms p50 |
+| Context, task-only | 1.11 ms p50 |
 
 ## Reproduce
 
@@ -90,15 +90,15 @@ One real production repository, run in place on 2026-12-22:
 
 - 615 tracked files; 580 parsed, 33 unsupported, 35 skipped;
 - 138,725 lines, 7,641 declarations and 160,636 indexed references;
-- current-tree index: 257 ms;
+- current-tree index: 244 ms;
 - project history: 468 commits across branches and remotes (1 root, 21 merges,
   31 refs, 7,273 distinct changed file paths; stash-only commits excluded);
 - 19 GitHub pull requests attached through `gh` metadata;
-- full command: 3.04 s process wall on 10 worker threads; engine summary 2.16 s
-  (tree 257 ms + history 2,154 ms, overlapping). Measured 1.94 s user + 0.24 s
-  sys, i.e. about 0.72 CPU cores on average. The history phase is one `git log`
-  process plus GitHub API and does not saturate the pool. All PR head and base
-  objects were already local, so no `git fetch` was needed;
+- full command with live progress: 2.38 s process wall on 10 worker threads;
+  engine summary 1.51 s (tree 244 ms + history 1,499 ms, overlapping). Measured
+  1.92 s user + 0.25 s sys, i.e. about 0.91 CPU cores on average. The history
+  phase is one `git log` process plus GitHub API and does not saturate the pool.
+  All PR head and base objects were already local, so no `git fetch` was needed;
 - context on the latest commit: 2 changed files, 2 changed declarations, 18
   files and 19 symbols in a 2,215 / 8,000-token pack, with 1 changed file
   reported as unparsed (generated `package-lock.json`).
