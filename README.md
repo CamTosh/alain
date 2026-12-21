@@ -42,26 +42,42 @@ and an honest ledger for everything that was **not** covered.
 
 ## Quick start
 
-Build from source (Rust 1.87+):
+Install the command (Rust 1.87+). This puts `prost` on your `PATH`:
+
+```bash
+cargo install --path crates/prost-cli
+```
+
+If the build directory is already in your `PATH` and you only want a global
+copy of the release binary:
 
 ```bash
 cargo build --release -p prost-cli
-export PATH="$PWD/target/release:$PATH"
+install -m 755 target/release/prost ~/.local/bin/prost
+```
 
+Then:
+
+```bash
 prost init
 prost index --full --fetch-prs
 prost context "fix retry billing"
 ```
 
+To run from the checkout without installing:
+
+```bash
+cargo build --release -p prost-cli
+export PATH="$PWD/target/release:$PATH"
+```
+
+If `prost` was installed into `~/.local/bin` but your current shell still says
+"command not found", open a new terminal or run `hash -r`; that directory must
+be on `PATH`.
+
 `prost index --full` builds the current-tree index plus every commit/PR and
 prints one combined summary at the end. `--fetch-prs` adds GitHub PR metadata
 and implies `--full`; omit it for a strictly local run.
-
-Or install the binary:
-
-```bash
-cargo install --path crates/prost-cli
-```
 
 The first `index` is a cold snapshot. `prost init` writes `.prost.toml` and
 ignores the local cache in `.gitignore`; even without `init`, the engine adds
