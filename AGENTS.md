@@ -1,0 +1,44 @@
+# Ocell for coding agents
+
+If you are an agent working in a repository with Ocell available, use it before
+reading code.
+
+## Before you edit
+
+Call `context` with the task, a revision or an inline diff:
+
+```json
+{"task": "fix retry billing", "budget": 8000, "rev": "HEAD"}
+```
+
+or, from a shell:
+
+```bash
+ocell context "fix retry billing" --json
+```
+
+Read the returned declarations first. Use `refs` or `impact` before changing a
+signature. The `reasons` array is the evidence: changed declaration, call site,
+test, task match or diff hunk.
+
+## While you work
+
+- `search` is exact-first. Query a declaration name or qualified name for a
+  hash-map lookup; use a partial query only when exact lookup has no result.
+- Do not treat a missing reference as proof. Read `coverage` and the warning
+  that references are lexical.
+- If a changed file appears in `coverage.unparsed_changed_files`, do not claim
+  the pack covers it.
+- After editing files, call the MCP `refresh` tool (or `ocell index`) before the
+  next context call. The warm index is a snapshot.
+
+## Working on Ocell itself
+
+- Run `cargo test --workspace`, `cargo fmt --all --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings`.
+- No network, LLM or embedding calls in the engine.
+- Every response needs coverage; every context item needs reasons.
+- Parser/diff behaviour belongs to the vendored cdiff crates. Do not silently
+  fork parser semantics; change upstream or add an adapter with fixtures.
+- Full-index runs live in `bench/`; agent-level claims require an actual
+  measured harness.

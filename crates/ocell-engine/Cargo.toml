@@ -1,0 +1,27 @@
+[package]
+name = "ocell-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Local index, git revision resolution and context packing for Ocell"
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+cdiff-core = { version = "0.3.2", path = "../../vendor/cdiff-core" }
+cdiff-engine = { version = "0.3.2", path = "../../vendor/cdiff-engine" }
+cdiff-git = { version = "0.3.2", path = "../../vendor/cdiff-git" }
+cdiff-lang = { version = "0.3.2", path = "../../vendor/cdiff-lang" }
+globset.workspace = true
+ocell-core = { path = "../ocell-core" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

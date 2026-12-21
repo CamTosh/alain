@@ -1,0 +1,26 @@
+[package]
+name = "ocell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The local context engine for coding agents"
+keywords = ["context", "code", "agents", "git", "mcp"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "ocell"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ocell-core = { path = "../ocell-core" }
+ocell-engine = { path = "../ocell-engine" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

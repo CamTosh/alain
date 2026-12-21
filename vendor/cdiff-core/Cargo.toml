@@ -1,0 +1,18 @@
+[package]
+name = "cdiff-core"
+version = "0.3.2"
+edition = "2021"
+license = "MIT"
+authors = ["CamTosh"]
+rust-version = "1.87"
+description = "Semantic model, matching and JSON schema for cdiff"
+repository = "https://github.com/CamTosh/cdiff"
+keywords = ['diff', 'semantic', 'tree-sitter', 'developer-tools']
+categories = ['development-tools']
+
+[dependencies]
+blake3.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true

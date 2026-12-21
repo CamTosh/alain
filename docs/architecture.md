@@ -1,0 +1,159 @@
+# Architecture
+
+Ocell is three crates and a vendored semantic layer. The boundaries are
+deliberate: the core has no I/O, the engine has no UI, the binary has no
+ranking logic.
+
+```text
+crates/ocell-core     model, protocol types, token estimation, pure helpers
+crates/ocell-engine   git, index, parsing, ranking, coverage, cdiff bridge
+crates/ocell          CLI, human rendering, MCP stdio server
+vendor/cdiff-*        cdiff semantic parser/diff crates (MIT, upstream e369578)
+```
+
+## Index
+
+`.ocell/index.bin` is a bincode snapshot of `Index`:
+
+- **files**: path, language, role (source/test/docs/config/migration/generated),
+  parse state, size, line count, blake3 hash, imports, parser warnings, source
+  text and mtime;
+- **symbols**: file id, stable `uid`, name, qualified name, kind, range,
+  signature, public flag;
+- **refs**: file id, name id, line, column and kind (code/comment/string/doc);
+- **names**: the sorted global declaration-name table referenced by `refs`;
+- **skipped**: a bounded-example coverage ledger with a machine-readable
+  `SkipKind` (generated, unsupported, binary, too large, symlink, excluded,
+  unreadable, missing);
+- **build metadata**: root, HEAD, build time and index version.
+
+Source text is stored so a warm process can slice declarations without touching
+disk. Derived maps are rebuilt after deserialize and never serialized:
+`file_by_path`, `symbols_by_file`, `symbols_by_name`, `symbols_by_exact`,
+`refs_by_name`, `refs_by_file`, `name_by_id`, `id_by_name`.
+
+### Cold build
+
+1. `git ls-files -z --cached --others --exclude-standard` enumerates tracked
+   and untracked, non-ignored files. Results are sorted.
+2. Files are filtered (include/exclude globs, generated paths, extension,
+   symlink, size) and read in parallel.
+3. cdiff's language adapter parses each file into declarations; parse quality,
+   imports and warnings are retained.
+4. Every declaration name is collected and sorted into the name table.
+5. Each file is scanned once for identifier occurrences, filtered against the
+   global name table and classified as code/comment/string/doc. Documents have
+   no syntax and use the doc kind.
+6. Files, symbols, refs and skipped files are ordered deterministically, then
+   persisted atomically.
+
+The indexer is parallel over files. The 1,042,003-line synthetic corpus cold
+indexes in ~1.1 s on an M1 Pro.
+
+### Incremental work is not in v0.1
+
+`ocell index` rebuilds the snapshot. The next step is file-level updates with a
+name-table delta: if symbol names did not change, only changed files'
+declarations and references need rescanning; if the name set changed, references
+are rescanned. The `.ocell/` cache is always excluded via `.git/info/exclude`, so
+the engine's own files never become a working-tree change.
+
+## Git and revisions
+
+- `rev-parse` resolves commits and the index's HEAD.
+- `rev-list --reverse --since/--until HEAD` resolves a date window; the first
+  selected commit's parent (or the empty tree for a root) and the last selected
+  commit become the diff ends.
+- `refs/pull/N/head` / `refs/remotes/origin/pr/N` resolve local PR refs. Ocell
+  never fetches.
+- Single commits diff against their first parent.
+- Branches and PRs diff against their merge base with `--base`, defaulting to
+  `origin/HEAD`, `main`, `master` or `trunk`.
+
+`git diff` never runs in an Ocell-authored snapshot. Diff parsing and semantic
+change detection are delegated to cdiff; cdiff handles `WORKTREE`, `INDEX`,
+rename detection and the semantic matcher. The engine adds only compact
+summaries and the context-facing `ChangedSummary`.
+
+## References
+
+References are **lexical identifier occurrences** filtered to names declared in
+the repository. The scanner is syntax-aware enough to separate comments, string
+literals and code; it is not a resolver. Therefore:
+
+- references with the same spelling in different modules are merged;
+- a definition site is marked by a `(file, line, name)` match;
+- comments/strings/docs are reported with separate counts and lower weight;
+- "no reference" means no indexed declaration name matched, not "this symbol is
+  unused";
+- Markdown/document mentions are indexed as `doc`, not as code calls.
+
+Every refs/context response includes `reference_semantics:
+"lexical-identifier-index/v1"` and notes saying this explicitly.
+
+## Ranking and packing
+
+Given an index, task, optional revision and optional diff:
+
+1. Resolve the revision (or use the task/diff only).
+2. If a git revision is present, run cdiff and project semantic changes into
+   candidate declarations. If a raw diff is present, parse hunks and label the
+   evidence as lexical.
+3. Add changed declarations (score 1000), raw-diff overlaps (900), changed
+   files without declarations (700), and consumer/test candidates. Changed
+   consumers score 320; their test-file declarations score 600.
+4. Add task matches. Source declarations are preferred over test declarations
+   for primary task matching (tests are down-weighted and used as a fallback
+   only when too few source matches exist). The top task matches get a lower
+   band of their own consumers/tests.
+5. Sort by score, path, line and stable id. No hash iteration order reaches
+   output.
+6. For each candidate, make a line-bounded snippet, estimate
+   `header + text + fixed metadata` tokens, trim from the end if necessary, and
+   include it only if it fits. Over-capacity items go to `omitted` with
+   `max_items` or `budget`.
+7. Compute exact item/file/test counts and the coverage ledger.
+
+### Token budget
+
+`ContextRequest.budget` is an estimate ceiling, not a tokenizer call. An item's
+`tokens` is the sum of its header/reason/signature estimate and its snippet
+estimate, with a small fixed metadata overhead. The response envelope is not
+counted. Snippets are line-oriented; an item may be truncated from the end to
+fit. The protocol deliberately exposes this as an estimate so callers do not
+mistake it for a model-specific tokenizer.
+
+### Determinism
+
+Responses contain no timestamps or build timings. For a fixed index, task,
+revision, diff, include_tests setting and budget, the JSON is byte-for-byte
+reproducible. The index itself is reproducible apart from `built_unix_ms`,
+`build_ms` and source mtime, which are metadata.
+
+## Protocol surfaces
+
+- **CLI** (`ocell ... --json`) and **MCP** (`ocell mcp serve`) share the same
+  Rust structs. MCP adds JSON-RPC framing and tool schemas, not a second engine.
+- Protocol string: `ocell.context/1`.
+- MCP protocol version: `2024-11-05`.
+- The MCP server caches the index in memory. `refresh` rebuilds it; `status`
+  reports counts. There is no HTTP listener in v0.1.
+
+See [protocol.md](protocol.md) for the field contract and conformance checklist.
+
+## Local-only boundary
+
+- No network calls; no auth; no telemetry; no model provider.
+- Subprocesses are limited to `git` and the empty-tree hash computation.
+- Files larger than `index.max_file_bytes` (default 2 MiB), symlinks and binary
+  files are skipped and reported.
+- The cache directory is local, ignored in git, and never committed.
+
+## Known limits
+
+- cdiff's parser quality is reported as `degraded`; Ocell does not hide it.
+- Type resolution/LSP precision is not promised.
+- A persisted commit/history index is future work.
+- No daemon, watcher or HTTP protocol yet.
+- The macro/agent-level benchmark is not implemented; only micro benchmarks are
+  published.

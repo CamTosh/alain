@@ -1,0 +1,12 @@
+# Service configuration
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[database]
+url = "postgres://localhost/app"
+pool = 5
+
+[logging]
+level = "info"
+format = "text"

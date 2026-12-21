@@ -1,0 +1,9 @@
+{
+  "name": "api",
+  "version": 2,
+  "limits": {
+    "cpu": 2,
+    "memory": "512Mi"
+  },
+  "replicas": 3
+}
