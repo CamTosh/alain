@@ -136,6 +136,10 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
   share the same Rust structs and human renderers. MCP adds JSON-RPC framing and
   tool schemas, not a second engine. Text is the CLI default; JSON is the MCP
   default; TOON is an opt-in token-efficient encoding.
+- **History** is a separate, optional index: `.prost/history.bin` stores every
+  commit reachable from branches/remotes/tags/PR refs plus PR metadata and
+  changed files. The current-tree context path never requires it. See
+  [history.md](history.md).
 - Protocol string: `prost.context/1`.
 - MCP protocol version: `2024-11-05`.
 - The MCP server caches the index in memory. `refresh` rebuilds it; `status`
@@ -155,7 +159,7 @@ See [protocol.md](protocol.md) for the field contract and conformance checklist.
 
 - cdiff's parser quality is reported as `degraded`; Prost does not hide it.
 - Type resolution/LSP precision is not promised.
-- History is resolved lazily through git; a persisted history index is not planned unless the evaluation shows it matters.
+- The default context path resolves history lazily through git. The explicit full-history index stores commit/file/PR metadata, not per-commit semantic graphs.
 - No daemon, watcher or HTTP protocol yet.
 - The macro/agent-level benchmark is not implemented; only micro benchmarks and a
   reviewed canary pack are checked in.

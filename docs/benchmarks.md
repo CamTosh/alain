@@ -64,3 +64,22 @@ The agent-level harness (tool calls, prompt/completion tokens, wall-clock,
 success and false negatives on 20 real tasks) is not implemented. The
 `bench/README.md` describes the planned design. Until then, Prost makes no
 agent-level token or latency claim.
+
+## Real-project trial
+
+One real production repository, run in place on 2026-12-22:
+
+- 615 tracked files; 580 parsed, 33 unsupported;
+- 7,641 declarations and 160,636 indexed references;
+- current-tree index: 191 ms;
+- project history: 468 commits across branches and remotes (1 root, 21 merges,
+  31 refs, 7,273 distinct changed file paths; stash-only commits excluded);
+- 19 GitHub pull requests attached through `gh` metadata;
+- history index build: 2,458 ms including GitHub API metadata. All PR head and
+  base objects were already local, so no `git fetch` was needed;
+- context on the latest commit: 2 changed files, 2 changed declarations, 18
+  files and 19 symbols in a 2,215 / 8,000-token pack, with 1 changed file
+  reported as unparsed (generated `package-lock.json`).
+
+The project name is omitted from this page; the repository owner has the command
+and output.

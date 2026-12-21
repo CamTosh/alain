@@ -76,11 +76,12 @@ ignores the local cache in `.gitignore`; even without `init`, the engine adds
 }
 ```
 
-Tools: `context`, `search`, `refs`, `changed`, `impact`, `explain`, `status` and
-`refresh`. Every tool accepts `format: "json"` (default), `"toon"` for
-token-efficient output, or `"text"` for the human renderer. The server holds a
-warm index in memory. The worst-case first call builds the index once; **call
-`refresh` after editing files** so the warm index is current. See
+Tools: `context`, `search`, `refs`, `changed`, `impact`, `explain`,
+`history_status`, `history_search`, `status` and `refresh`. Every tool accepts
+`format: "json"` (default), `"toon"` for token-efficient output, or `"text"` for
+the human renderer. The server holds a warm index in memory. The worst-case
+first call builds the index once; **call `refresh` after editing files** so the
+warm index is current. History tools require a `prost history index` run. See
 [examples/mcp-config.json](examples/mcp-config.json).
 
 ## Commands
@@ -97,6 +98,9 @@ warm index in memory. The worst-case first call builds the index once; **call
 | `prost explain <symbol>` | Definitions, counts, consumers, recent commits |
 | `prost status` | Index counts and parse coverage |
 | `prost bench` | Micro-benchmark the engine on this repo |
+| `prost history index` | Index every commit from all refs, down to roots; `--fetch-prs` adds GitHub PRs |
+| `prost history status` | Commit, ref and PR counts for the history index |
+| `prost history search <q>` | Search commit messages, authors, files, refs and PRs |
 | `prost mcp serve` | MCP over stdio for any harness |
 
 ### Output: text, JSON or TOON
@@ -125,6 +129,28 @@ hits[1]{id,kind,path,symbol{name,kind,signature,uid,is_public},line,role,score}:
 
 Text output is for people and is not intended to be parsed; JSON and TOON are
 the machine surfaces. Structured formats include the coverage ledger.
+
+### Full history: every commit and PR
+
+`prost history index` walks every commit reachable from every branch, remote
+branch, tag and local PR ref, all the way to the root commits. It stores commit
+metadata, changed files and PR metadata in `.prost/history.bin`, then exposes
+search over it.
+
+```bash
+prost history index             # local only; no network
+prost history index --fetch-prs # gh metadata + missing PR heads (network)
+prost history status
+prost history search "watch sources"
+prost history search "src/db.ts" --limit 10 --format toon
+```
+
+`--fetch-prs` uses GitHub CLI to attach PR titles, states, authors, URLs and
+base/head commits. PR head objects are fetched only if they are not already
+local. The history index records metadata and file paths, not file contents;
+semantic changes for a specific commit still come from `prost changed <commit>`
+or `prost context --rev <commit>`. Stashes and notes are excluded from project
+history. Full details: [docs/history.md](docs/history.md).
 
 ### Revisions: commits, ranges, branches, PRs, dates
 
@@ -248,6 +274,12 @@ reproducible with [bench/README.md](bench/README.md). These are micro numbers.
 The agent-level benchmark is deliberately **not claimed** until it is built and
 measured.
 
+A real 615-file project indexed in 191 ms (580 parsed files, 7,641 declarations,
+160,636 references). Its full history index — 468 project commits across 31
+refs, 19 PRs and 7,273 distinct changed file paths — built in 2.46 s including
+GitHub PR metadata. Stashes are excluded from project history; details are in
+[docs/benchmarks.md](docs/benchmarks.md).
+
 ## Architecture
 
 ```text
@@ -261,6 +293,7 @@ worktree / git refs
                                                          │
                                                          ▼
                                              .prost/index.bin (warm)
+                       all refs ──► .prost/history.bin (commits + PRs)
                                                          │
                        git revisions ──► cdiff semantic diff
                                                          │
@@ -273,7 +306,9 @@ worktree / git refs
 - **Rust workspace**: `prost-core` (model, token estimation, protocol types),
   `prost-engine` (indexer, git resolution, cdiff integration, ranking),
   `prost-cli` (CLI and MCP server; the binary is `prost`).
-- **Local**: index cache under `.prost/`; no network calls from the engine.
+- **Local**: cache under `.prost/`; no network calls from the engine. The one
+  explicit opt-in is `prost history index --fetch-prs`, which uses `gh` and may
+  fetch missing PR head objects.
 - **Cross-language**: reuses cdiff's tree-sitter adapters for TypeScript,
   JavaScript, TSX, Python, Go, Rust, PHP, C, C++, Zig, Java, C#, Swift, Ruby,
   Bash plus JSON, YAML, TOML, SQL, Markdown and Prisma documents.
@@ -291,18 +326,22 @@ More detail: [docs/architecture.md](docs/architecture.md) and
 - **Lexical references, not type resolution.** Same-named declarations share
   sites. LSP-grade precision is future optional enhancement, never a promise of
   the core. A missing reference is a bounded search result, not proof.
-- **Current-tree index, git-powered history.** v0.1 indexes the working tree;
-  commits/ranges/PRs/branches/dates are resolved through git and cdiff on
-  demand. History stays lazy. A persisted history index is not on the roadmap
-  unless the evaluation shows it buys something an agent can feel.
+- **Current-tree context, optional full history.** `context` indexes the
+  current tree; commits/ranges/PRs/branches/dates are resolved through git and
+  cdiff on demand. `prost history index` is the explicit full-history index
+  (metadata, changed files, PRs); semantic symbol diffs still come from cdiff
+  when asked for a commit or range.
 - **No watch/incremental mode yet.** Re-index after edits (`prost index`) or call
   the MCP `refresh` tool. The 1M-line cold index is already ~1.1 s; incremental
   indexing and a debounced watcher are next.
-- **No HTTP binding or remote fetching.** Local stdio MCP and local JSON only.
+- **No HTTP binding.** Local stdio MCP and local JSON only. The sole network
+  opt-in is `history index --fetch-prs`; PR-scoped `changed --pr` itself still
+  uses local refs only.
 - **No agent-level benchmark yet.** That is the next gate, not a later feature.
   Until it is measured, the repository reports only micro numbers.
-- **PR refs must exist locally.** Prost does not authenticate, fetch or call
-  GitHub.
+- **PR-scoped commands use local refs.** `changed --pr` and `context --pr` never
+  fetch. Fetch the PR ref with git first, or use `history index --fetch-prs` to
+  collect GitHub PR metadata for the history index.
 - **No LLM, no embeddings, no code execution.** Parsing is structural.
 
 ## The gate for v0.2
@@ -329,7 +368,8 @@ answer. The eval plan and metric definitions are in
 ## Roadmap
 
 - **v0.1 (this repo)**: index, search, refs, context, changed, impact, explain,
-  MCP, revision/PR/branch/date resolution, micro benchmarks, tests, CI.
+  MCP, revision/PR/branch/date resolution, full commit/PR history index, micro
+  benchmarks, tests, CI.
 - **v0.2**: agent-level evaluation harness, frozen canary packs, false-negative
   and noise metrics, then incremental updates and a debounced watcher.
 - **v0.3**: impact-based test selection, harness adapters, dogfooding reports,
@@ -338,8 +378,9 @@ answer. The eval plan and metric definitions are in
   independent harness adopts the work**; TS/Python bindings.
 - **v1.0**: stable protocol, more languages, community integrations.
 
-History indexing stays lazy on this roadmap: index HEAD well, resolve old
-commits through git on demand.
+The default context path remains HEAD-first and lazy. Full commit/PR history
+is available through the explicit history index; semantic changes for any
+commit or range still come from cdiff on demand.
 
 ## Development
 

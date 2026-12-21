@@ -13,9 +13,9 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    render_changed, render_context, render_explain, render_impact, render_index_summary,
-    render_refs, render_search, render_structured, revision_from_parts, revision_property_map,
-    OutputFormat,
+    render_changed, render_context, render_explain, render_history_search, render_history_summary,
+    render_impact, render_index_summary, render_refs, render_search, render_structured,
+    revision_from_parts, revision_property_map, OutputFormat,
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -116,7 +116,7 @@ fn handle(server: &mut Server, message: Value) -> Option<Value> {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "prost", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration. Use changed(...) for semantic diffs. Call refresh after editing files so the warm index is current. Tool output defaults to JSON; pass format=toon for token efficiency or format=text for human-readable text."
+            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration. Use changed(...) for semantic diffs. Call refresh after editing files so the warm index is current. Use history_search for prior commits and pull requests after the history index is built. Tool output defaults to JSON; pass format=toon for token efficiency or format=text for human-readable text."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -195,6 +195,8 @@ fn call_tool(server: &mut Server, name: &str, arguments: &Value) -> Value {
         "explain" => tool_explain(server, arguments, format),
         "status" => tool_status(server, arguments, format),
         "refresh" => tool_refresh(server, arguments, format),
+        "history_status" => tool_history_status(server, arguments, format),
+        "history_search" => tool_history_search(server, arguments, format),
         _ => Err(anyhow!("unknown tool `{name}`")),
     };
     match result {
@@ -327,6 +329,26 @@ fn tool_explain(server: &mut Server, arguments: &Value, format: OutputFormat) ->
     })
 }
 
+fn tool_history_status(
+    server: &mut Server,
+    _arguments: &Value,
+    format: OutputFormat,
+) -> Result<Value> {
+    let summary = server.repo.history_summary()?;
+    tool_result(format, &summary, || render_history_summary(&summary))
+}
+
+fn tool_history_search(
+    server: &mut Server,
+    arguments: &Value,
+    format: OutputFormat,
+) -> Result<Value> {
+    let query = opt_str(arguments, "query")?.unwrap_or("");
+    let limit = opt_usize(arguments, "limit")?.unwrap_or(20);
+    let response = server.repo.history_search(query, limit)?;
+    tool_result(format, &response, || render_history_search(&response))
+}
+
 fn tool_status(server: &mut Server, _arguments: &Value, format: OutputFormat) -> Result<Value> {
     server.with_index(|_, index| {
         let summary = index.summary();
@@ -450,6 +472,28 @@ fn tools() -> Vec<Value> {
         }),
         format_props(),
     );
+    let history_status = tool_with_properties(
+        json!({
+            "name": "history_status",
+            "description": "Show the full-history index summary: commits, roots, merges, refs, PRs and file count. Requires `prost history index` to have been run.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        format_props(),
+    );
+    let history_search = tool_with_properties(
+        json!({
+            "name": "history_search",
+            "description": "Search the full-history index across commit messages, authors, changed files, refs and pull requests. Requires `prost history index` to have been run. Empty query lists the latest commits/PRs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search terms, for example `watch sources` or `src/db.ts`."},
+                    "limit": {"type": "integer", "minimum": 0, "default": 20, "description": "Maximum commits and maximum pull requests; 0 means unlimited."}
+                }
+            }
+        }),
+        format_props(),
+    );
     let status = tool_with_properties(
         json!({
             "name": "status",
@@ -467,6 +511,15 @@ fn tools() -> Vec<Value> {
         format_props(),
     );
     vec![
-        context, search, refs, changed, impact, explain, status, refresh,
+        context,
+        search,
+        refs,
+        changed,
+        impact,
+        explain,
+        history_status,
+        history_search,
+        status,
+        refresh,
     ]
 }

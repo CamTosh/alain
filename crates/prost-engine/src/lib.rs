@@ -7,6 +7,7 @@
 mod config;
 mod context;
 mod git;
+mod history;
 mod indexer;
 mod query;
 mod refscan;
@@ -15,12 +16,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use prost_core::{
-    ContextRequest, ContextResponse, ExplainResponse, ImpactResponse, Index, IndexSummary,
-    RefsResponse, RevisionSpec, SearchResponse,
+    ContextRequest, ContextResponse, ExplainResponse, HistoryIndex, HistorySearchResponse,
+    HistorySummary, ImpactResponse, Index, IndexSummary, RefsResponse, RevisionSpec,
+    SearchResponse,
 };
 
 pub use config::{
-    Config, ContextConfig, IndexConfig, CONFIG_FILE, INDEX_DIR, INDEX_FILE, STATUS_FILE,
+    Config, ContextConfig, IndexConfig, CONFIG_FILE, HISTORY_FILE, INDEX_DIR, INDEX_FILE,
+    STATUS_FILE,
 };
 pub use context::changed;
 pub use query::REFERENCE_SEMANTICS;
@@ -128,6 +131,27 @@ impl Repo {
     /// Semantic changes for a revision. Uses cdiff; returns a compact summary.
     pub fn changed(&self, spec: &RevisionSpec) -> Result<prost_core::ChangedSummary> {
         context::changed(&self.root, spec)
+    }
+
+    /// Build and persist the full history index. This indexes every commit
+    /// reachable from every local ref. `fetch_prs` explicitly opts into GitHub
+    /// CLI metadata and fetching missing PR head objects.
+    pub fn build_history_index(&self, fetch_prs: bool) -> Result<HistoryIndex> {
+        git::ensure_local_exclude(&self.root, ".prost/")?;
+        history::build(&self.root, fetch_prs)
+    }
+
+    pub fn load_history_index(&self) -> Result<HistoryIndex> {
+        history::load(&self.root)
+    }
+
+    pub fn history_summary(&self) -> Result<HistorySummary> {
+        Ok(self.load_history_index()?.summary())
+    }
+
+    pub fn history_search(&self, query: &str, limit: usize) -> Result<HistorySearchResponse> {
+        let index = self.load_history_index()?;
+        Ok(history::search(&index, query, limit))
     }
 
     pub fn has_head(&self) -> bool {

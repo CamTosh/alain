@@ -24,6 +24,15 @@
 - File moves and renames are preserved through the change summary and context
   pack, including a moved file whose declarations did not change. Added a test
   for the rename path and corrected its changed-file reason.
+- Added the full history index: `prost history index [--fetch-prs]`,
+  `prost history status`, and `prost history search`. It indexes every commit
+  reachable from local branches, remotes, tags and PR refs down to every root,
+  with changed files and ref labels. `--fetch-prs` uses GitHub CLI metadata and
+  fetches only missing PR head objects. Commit/file/PR metadata is stored in
+  `.prost/history.bin`; stashes and notes are excluded, and semantic symbol
+  diffs remain on demand through cdiff.
+- Added MCP `history_status` and `history_search` tools (read the history index;
+  building it stays an explicit CLI action).
 
 ## v0.1.0 — 2026-12-21
 

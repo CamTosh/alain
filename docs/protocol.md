@@ -37,8 +37,8 @@ tool accepts `format: "json"` (default), `"toon"` (token-efficient) or `"text"`
 }
 ```
 
-The server exposes eight tools: `context`, `search`, `refs`, `changed`,
-`impact`, `explain`, `status`, `refresh`.
+The server exposes ten tools: `context`, `search`, `refs`, `changed`,
+`impact`, `explain`, `history_status`, `history_search`, `status`, `refresh`.
 
 ### CLI output
 
@@ -159,6 +159,21 @@ Input: `symbol`. Returns definitions, counts, consumers, tests, the five most
 recent commits touching the first definition's file, a summary and coverage.
 History is git-backed; it is not part of the index.
 
+## `history_status` and `history_search`
+
+These tools read the optional history index built by `prost history index`.
+They are local reads and do not rebuild or fetch anything.
+
+- `history_status`: no arguments beyond `format`; returns commit/ref/PR counts
+  and the history index summary.
+- `history_search`: `query` (empty lists the newest commits/PRs), `limit`
+  (default 20, 0 = unlimited), `format`. Searches commit messages, authors,
+  changed file paths, refs and PR metadata.
+- If no history index exists, both return an actionable tool error.
+
+The history index itself is CLI-only: `prost history index [--fetch-prs]`.
+`--fetch-prs` is the only network opt-in in the product.
+
 ## `status` and `refresh`
 
 `status` returns `IndexSummary` (index version, root, HEAD, build metadata, file
@@ -212,6 +227,7 @@ run timestamps. Hash order is never emitted; all lists have an explicit sort.
 - [x] local-only operation; no network or model calls
 - [x] deterministic JSON for a fixed index and request
 - [x] MCP stdio reference server
+- [x] history tools read the optional full-history index
 - [x] CLI JSON/TOON match protocol structs
 - [x] text, JSON and TOON encodings of the same response
 - [ ] HTTP/in-process bindings

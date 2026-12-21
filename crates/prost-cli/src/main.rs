@@ -11,8 +11,9 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use prost_core::{
-    ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, ImpactResponse, Index,
-    IndexSummary, RefsResponse, RevisionSpec, SearchResponse,
+    ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, HistorySearchResponse,
+    HistorySummary, ImpactResponse, Index, IndexSummary, RefsResponse, RevisionSpec,
+    SearchResponse,
 };
 use prost_engine::Repo;
 use serde::Serialize;
@@ -53,6 +54,8 @@ enum Command {
     Status(StatusArgs),
     /// Micro-benchmark index, search, refs and context.
     Bench(BenchArgs),
+    /// Index and search the full commit/PR history.
+    History(HistoryArgs),
     /// Start a harness integration (stdio MCP).
     Mcp(McpArgs),
 }
@@ -282,6 +285,55 @@ struct BenchArgs {
 }
 
 #[derive(Args)]
+struct HistoryArgs {
+    #[command(subcommand)]
+    command: HistoryCommand,
+}
+
+#[derive(Subcommand)]
+enum HistoryCommand {
+    /// Index every commit reachable from all refs, down to the roots, plus local
+    /// PR refs. With --fetch-prs, enrich PR metadata through GitHub CLI.
+    Index(HistoryIndexArgs),
+    /// Show the persisted history index summary.
+    Status(HistoryStatusArgs),
+    /// Search commit messages, authors, files, refs and pull requests.
+    Search(HistorySearchArgs),
+}
+
+#[derive(Args)]
+struct HistoryIndexArgs {
+    #[command(flatten)]
+    repo: RepoArgs,
+    /// Fetch PR metadata via gh and missing PR head objects (network access).
+    #[arg(long)]
+    fetch_prs: bool,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+#[derive(Args)]
+struct HistoryStatusArgs {
+    #[command(flatten)]
+    repo: RepoArgs,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+#[derive(Args)]
+struct HistorySearchArgs {
+    /// Search terms; empty lists the latest commits and PRs.
+    query: Option<String>,
+    #[command(flatten)]
+    repo: RepoArgs,
+    /// Maximum commits and maximum pull requests; 0 means unlimited.
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+#[derive(Args)]
 struct McpArgs {
     #[command(subcommand)]
     command: McpCommand,
@@ -316,6 +368,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Explain(args) => run_explain(args),
         Command::Status(args) => run_status(args),
         Command::Bench(args) => run_bench(args),
+        Command::History(args) => run_history(args),
         Command::Mcp(args) => match args.command {
             McpCommand::Serve(args) => mcp::serve(&args.repo),
         },
@@ -955,6 +1008,147 @@ fn run_bench(args: BenchArgs) -> Result<()> {
     );
     let _ = writeln!(text, "query: {chosen} · task: {task}");
     emit(format, &report, &text)
+}
+
+fn run_history(args: HistoryArgs) -> Result<()> {
+    match args.command {
+        HistoryCommand::Index(args) => {
+            let format = args.output.resolve()?;
+            let repo = Repo::open(&args.repo.repo)?;
+            let index = repo.build_history_index(args.fetch_prs)?;
+            let summary = index.summary();
+            let text = format!(
+                "{}\nhistory: {}",
+                render_history_summary(&summary),
+                repo.root().join(prost_engine::HISTORY_FILE).display()
+            );
+            emit(format, &summary, &text)
+        }
+        HistoryCommand::Status(args) => {
+            let format = args.output.resolve()?;
+            let repo = Repo::open(&args.repo.repo)?;
+            let summary = repo.history_summary()?;
+            emit(format, &summary, &render_history_summary(&summary))
+        }
+        HistoryCommand::Search(args) => {
+            let format = args.output.resolve()?;
+            let repo = Repo::open(&args.repo.repo)?;
+            let query = args.query.unwrap_or_default();
+            let response = repo.history_search(&query, args.limit)?;
+            emit(format, &response, &render_history_search(&response))
+        }
+    }
+}
+
+pub(crate) fn render_history_summary(summary: &HistorySummary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "history · {} commits · {} refs · {} pull requests · {} unique files",
+        format_number(summary.commits),
+        format_number(summary.refs),
+        format_number(summary.pull_requests),
+        format_number(summary.unique_files)
+    );
+    let _ = writeln!(
+        out,
+        "refs: {} branches · {} remotes · {} tags · {} PR refs · roots {} · merges {}",
+        summary.branches,
+        summary.remotes,
+        summary.tags,
+        summary.pull_refs,
+        summary.roots,
+        summary.merges
+    );
+    if let (Some(first), Some(last)) = (&summary.earliest_commit, &summary.latest_commit) {
+        let _ = writeln!(out, "span: {first} → {last}");
+    }
+    let _ = writeln!(
+        out,
+        "head: {} · build {} ms",
+        if summary.head.is_empty() {
+            "(no commits)"
+        } else {
+            &summary.head[..summary.head.len().min(10)]
+        },
+        summary.build_ms
+    );
+    out
+}
+
+pub(crate) fn render_history_search(response: &HistorySearchResponse) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "history search \"{}\" · {} commits · {} pull requests{}",
+        response.query,
+        response.total_commits,
+        response.total_prs,
+        if response.hits_truncated {
+            " (truncated)"
+        } else {
+            ""
+        }
+    );
+    for hit in &response.commits {
+        let commit = &hit.commit;
+        let _ = writeln!(
+            out,
+            "commit  {}  {}  {}",
+            commit.short, commit.committed_at, commit.subject
+        );
+        if !commit.files.is_empty() {
+            let files = commit
+                .files
+                .iter()
+                .take(6)
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = commit.files.len().saturating_sub(6);
+            let _ = writeln!(
+                out,
+                "  files: {}{}",
+                files,
+                if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                }
+            );
+        }
+        if !commit.refs.is_empty() {
+            let _ = writeln!(out, "  refs: {}", commit.refs.join(", "));
+        }
+        if !commit.author_name.is_empty() {
+            let _ = writeln!(out, "  author: {}", commit.author_name);
+        }
+    }
+    for hit in &response.prs {
+        let pr = &hit.pr;
+        let _ = writeln!(
+            out,
+            "PR      #{}{}  {}",
+            pr.number,
+            pr.state
+                .as_ref()
+                .map(|state| format!(" [{}]", state.to_ascii_uppercase()))
+                .unwrap_or_default(),
+            pr.title
+                .clone()
+                .unwrap_or_else(|| "(local ref; title unavailable)".to_string())
+        );
+        if let Some(branch) = &pr.head_ref {
+            let _ = writeln!(out, "  head: {branch}");
+        }
+        if let Some(url) = &pr.url {
+            let _ = writeln!(out, "  {url}");
+        }
+    }
+    if response.commits.is_empty() && response.prs.is_empty() {
+        let _ = writeln!(out, "no history matches.");
+    }
+    out
 }
 
 /// Reusable JSON-Schema properties for revision selectors.

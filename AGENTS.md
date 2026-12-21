@@ -33,6 +33,8 @@ test, task match or diff hunk.
   the pack covers it.
 - After editing files, call the MCP `refresh` tool (or `prost index`) before the
   next context call. The warm index is a snapshot.
+- For prior art, use `prost history search "<terms>"` after a history index has
+  been built. `prost history index --fetch-prs` is the explicit network opt-in.
 
 ## Working on Prost itself
 

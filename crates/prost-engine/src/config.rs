@@ -10,6 +10,7 @@ pub const CONFIG_FILE: &str = ".prost.toml";
 pub const INDEX_DIR: &str = ".prost";
 pub const INDEX_FILE: &str = ".prost/index.bin";
 pub const STATUS_FILE: &str = ".prost/status.json";
+pub const HISTORY_FILE: &str = ".prost/history.bin";
 
 pub const DEFAULT_CONFIG_TOML: &str = r#"# Prost configuration. Everything is local.
 #

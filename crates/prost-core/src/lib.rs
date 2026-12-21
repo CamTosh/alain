@@ -4,8 +4,10 @@
 //! intentionally free of I/O, parsing and git dependencies so the protocol can
 //! be bound from other hosts later.
 
+pub mod history;
 pub mod model;
 pub mod text;
 
+pub use history::*;
 pub use model::*;
 pub use text::{estimate_tokens, split_terms, task_terms, truncate_lines};

@@ -1,0 +1,102 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write(root: &Path, path: &str, source: &str) {
+    let full = root.join(path);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(full, source).unwrap();
+}
+
+fn fixture() -> TempDir {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "history-cli@example.test"]);
+    git(root, &["config", "user.name", "History CLI Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    write(root, "src/a.ts", "export function a() { return 1; }\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "initial commit"]);
+    git(root, &["tag", "v1"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    write(root, "src/b.ts", "export function b() { return 2; }\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "add feature b"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["update-ref", "refs/pull/3/head", &head]);
+    temp
+}
+
+fn run(root: &Path, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_prost"))
+        .args(args)
+        .args(["--repo"])
+        .arg(root)
+        .output()
+        .expect("prost");
+    assert!(
+        output.status.success(),
+        "prost {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn history_cli_indexes_status_and_search() {
+    let temp = fixture();
+    let root = temp.path();
+
+    let summary: serde_json::Value =
+        serde_json::from_str(&run(root, &["history", "index", "--format", "json"])).unwrap();
+    assert_eq!(summary["commits"], 2);
+    assert_eq!(summary["roots"], 1);
+    assert_eq!(summary["branches"], 2);
+    assert_eq!(summary["pull_requests"], 1);
+    assert_eq!(summary["pull_refs"], 1);
+
+    let status: serde_json::Value =
+        serde_json::from_str(&run(root, &["history", "status", "--format", "json"])).unwrap();
+    assert_eq!(status["commits"], 2);
+
+    let search: serde_json::Value = serde_json::from_str(&run(
+        root,
+        &["history", "search", "feature", "--format", "json"],
+    ))
+    .unwrap();
+    assert!(search["total_commits"].as_u64().unwrap() >= 1);
+    assert!(search["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| hit["commit"]["subject"]
+            .as_str()
+            .is_some_and(|subject| subject.contains("feature"))));
+
+    let pr: serde_json::Value =
+        serde_json::from_str(&run(root, &["history", "search", "", "--format", "json"])).unwrap();
+    assert_eq!(pr["prs"].as_array().unwrap().len(), 1);
+    assert_eq!(pr["prs"][0]["pr"]["number"], 3);
+}

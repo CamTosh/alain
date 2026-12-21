@@ -1,0 +1,636 @@
+//! Full project history index.
+//!
+//! Default operation is local-only: every commit reachable from every local
+//! ref (branches, remote branches, tags and PR refs) is indexed, down to the
+//! root commits. `--fetch-prs` explicitly opts into GitHub CLI metadata and
+//! fetches only PR head objects that are not already local.
+//!
+//! Semantic change detection remains on demand through cdiff; this index stores
+//! commit metadata, changed files, refs and pull requests.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use prost_core::text::search_terms;
+use prost_core::{
+    HistoryCommit, HistoryCommitHit, HistoryFileChange, HistoryIndex, HistoryPullRequest,
+    HistoryPullRequestHit, HistoryRef, HistorySearchResponse,
+};
+
+use crate::config::{HISTORY_FILE, INDEX_DIR};
+use crate::git;
+
+const LOG_FORMAT: &str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1d";
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn short_oid(oid: &str) -> String {
+    oid.chars().take(10).collect()
+}
+
+fn ref_kind(name: &str) -> Option<&'static str> {
+    if name.starts_with("refs/heads/") {
+        Some("branch")
+    } else if name.starts_with("refs/remotes/") {
+        Some("remote")
+    } else if name.starts_with("refs/tags/") {
+        Some("tag")
+    } else if name.starts_with("refs/pull/") {
+        Some("pull")
+    } else {
+        None
+    }
+}
+
+fn list_refs(root: &Path) -> Result<Vec<HistoryRef>> {
+    let output = git::run_git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(*objecttype)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+            "refs/pull",
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut refs = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\0');
+        let (Some(name), Some(object), Some(peeled), Some(object_type), Some(peeled_type)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        if name.ends_with("/HEAD") {
+            continue;
+        }
+        let Some(kind) = ref_kind(name) else {
+            continue;
+        };
+        let oid = if object_type == "commit" {
+            object
+        } else if object_type == "tag" && peeled_type == "commit" {
+            peeled
+        } else {
+            continue;
+        };
+        if oid.is_empty() {
+            continue;
+        }
+        refs.push(HistoryRef {
+            name: name.to_string(),
+            oid: oid.to_string(),
+            kind: kind.to_string(),
+        });
+    }
+    Ok(refs)
+}
+
+fn pr_number_from_ref(name: &str) -> Option<u64> {
+    for prefix in [
+        "refs/pull/",
+        "refs/remotes/origin/pr/",
+        "refs/remotes/origin/pull/",
+    ] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            let digits = rest.split('/').next()?;
+            if prefix == "refs/pull/" && !rest.contains("/head") {
+                return None;
+            }
+            if prefix == "refs/remotes/origin/pull/" && !rest.contains("/head") {
+                return None;
+            }
+            return digits.parse().ok();
+        }
+    }
+    None
+}
+
+fn local_prs(refs: &[HistoryRef]) -> Vec<HistoryPullRequest> {
+    let mut by_number: BTreeMap<u64, HistoryPullRequest> = BTreeMap::new();
+    for reference in refs {
+        if !matches!(reference.kind.as_str(), "pull" | "remote") {
+            continue;
+        }
+        let Some(number) = pr_number_from_ref(&reference.name) else {
+            continue;
+        };
+        by_number
+            .entry(number)
+            .or_insert_with(|| HistoryPullRequest::from_local_ref(number, reference.oid.clone()));
+    }
+    by_number.into_values().collect()
+}
+
+fn object_exists(root: &Path, oid: &str) -> bool {
+    git::run_git(root, &["cat-file", "-e", &format!("{oid}^{{commit}}")]).is_ok()
+}
+
+fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("gh")
+        .current_dir(root)
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .with_context(|| format!("failed to run gh {}", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "gh {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+fn github_prs(root: &Path) -> Result<Vec<HistoryPullRequest>> {
+    let slug = gh(
+        root,
+        &[
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner",
+            "-q",
+            ".nameWithOwner",
+        ],
+    )?;
+    let slug = String::from_utf8_lossy(&slug).trim().to_string();
+    if slug.is_empty() {
+        bail!(
+            "gh could not determine the GitHub repository for {}",
+            root.display()
+        );
+    }
+    let path = format!("repos/{slug}/pulls?state=all&per_page=100");
+    let output = gh(root, &["api", "--paginate", "--slurp", &path])?;
+    let pages: serde_json::Value = serde_json::from_slice(&output)
+        .with_context(|| format!("failed to parse GitHub pull-request list for {slug}"))?;
+    let mut prs = Vec::new();
+    let pages = pages.as_array().cloned().unwrap_or_default();
+    for page in pages {
+        let Some(items) = page.as_array() else {
+            continue;
+        };
+        for item in items {
+            let Some(number) = item.get("number").and_then(serde_json::Value::as_u64) else {
+                continue;
+            };
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            let nested = |parent: &str, key: &str| {
+                item.get(parent)
+                    .and_then(|value| value.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            let merged_at = text("merged_at");
+            // The REST API reports merged PRs as "closed" with a merged_at
+            // timestamp; normalize to the GitHub CLI's "merged" vocabulary.
+            let state = if merged_at.is_some() {
+                Some("merged".to_string())
+            } else {
+                text("state")
+            };
+            prs.push(HistoryPullRequest {
+                number,
+                title: text("title"),
+                state,
+                author: nested("user", "login"),
+                base_ref: nested("base", "ref"),
+                head_ref: nested("head", "ref"),
+                base_oid: nested("base", "sha"),
+                head_oid: nested("head", "sha"),
+                url: text("html_url"),
+                created_at: text("created_at"),
+                updated_at: text("updated_at"),
+                merged_at,
+                body: text("body"),
+                source: "github".to_string(),
+            });
+        }
+    }
+    Ok(prs)
+}
+
+fn fetch_missing_pr_objects(root: &Path, prs: &[HistoryPullRequest], warnings: &mut Vec<String>) {
+    for pr in prs {
+        if let Some(head) = &pr.head_oid {
+            if !object_exists(root, head) {
+                let refspec = format!("pull/{}/head", pr.number);
+                match git::run_git(root, &["fetch", "origin", &refspec]) {
+                    Ok(_) => {}
+                    Err(error) => warnings.push(format!(
+                        "PR #{} head {} could not be fetched: {error:#}",
+                        pr.number, head
+                    )),
+                }
+            }
+        }
+        if let Some(base) = &pr.base_oid {
+            if !object_exists(root, base) {
+                if let Some(base_ref) = &pr.base_ref {
+                    match git::run_git(root, &["fetch", "origin", base_ref]) {
+                        Ok(_) => {}
+                        Err(error) => warnings.push(format!(
+                            "PR #{} base {} could not be fetched: {error:#}",
+                            pr.number, base
+                        )),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn merge_pr(local: Option<HistoryPullRequest>, github: HistoryPullRequest) -> HistoryPullRequest {
+    let Some(local) = local else {
+        return github;
+    };
+    HistoryPullRequest {
+        title: github.title.or(local.title),
+        state: github.state.or(local.state),
+        author: github.author.or(local.author),
+        base_ref: github.base_ref.or(local.base_ref),
+        head_ref: github.head_ref.or(local.head_ref),
+        base_oid: github.base_oid.or(local.base_oid),
+        head_oid: github.head_oid.or(local.head_oid),
+        url: github.url.or(local.url),
+        created_at: github.created_at.or(local.created_at),
+        updated_at: github.updated_at.or(local.updated_at),
+        merged_at: github.merged_at.or(local.merged_at),
+        body: github.body.or(local.body),
+        source: github.source,
+        number: github.number,
+    }
+}
+
+fn parse_log(output: &[u8], warnings: &mut Vec<String>) -> Vec<HistoryCommit> {
+    let text = String::from_utf8_lossy(output);
+    let mut commits = Vec::new();
+    for record in text.split('\x1e') {
+        if record.trim().is_empty() {
+            continue;
+        }
+        let Some(end) = record.find('\x1d') else {
+            continue;
+        };
+        let header = &record[..end];
+        let rest = &record[end + 1..];
+        let mut fields = header.splitn(8, '\x1f');
+        let (
+            Some(oid),
+            Some(parents),
+            Some(author_name),
+            Some(author_email),
+            Some(authored_at),
+            Some(committed_at),
+            Some(subject),
+            Some(body),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            warnings.push("skipped a commit with a malformed history record".to_string());
+            continue;
+        };
+        let parents: Vec<String> = parents.split_whitespace().map(str::to_string).collect();
+        let mut files = Vec::new();
+        for line in rest.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let (Some(status), Some(first), third) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if let Some(new_path) = third {
+                files.push(HistoryFileChange {
+                    status: status.to_string(),
+                    path: new_path.to_string(),
+                    old_path: Some(first.to_string()),
+                });
+            } else {
+                files.push(HistoryFileChange {
+                    status: status.to_string(),
+                    path: first.to_string(),
+                    old_path: None,
+                });
+            }
+        }
+        commits.push(HistoryCommit {
+            oid: oid.to_string(),
+            short: short_oid(oid),
+            parents,
+            author_name: author_name.to_string(),
+            author_email: author_email.to_string(),
+            authored_at: authored_at.to_string(),
+            committed_at: committed_at.to_string(),
+            subject: subject.to_string(),
+            body: body.trim_end().to_string(),
+            files,
+            refs: Vec::new(),
+        });
+    }
+    commits
+}
+
+fn attach_refs(commits: &mut [HistoryCommit], refs: &[HistoryRef]) {
+    let by_oid: BTreeMap<String, usize> = commits
+        .iter()
+        .enumerate()
+        .map(|(index, commit)| (commit.oid.clone(), index))
+        .collect();
+    for reference in refs {
+        if let Some(index) = by_oid.get(&reference.oid) {
+            commits[*index].refs.push(reference.name.clone());
+        }
+    }
+}
+
+/// Build and persist the complete history index.
+pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
+    let started = Instant::now();
+    let head = git::current_head(root)?;
+    let refs = list_refs(root)?;
+    let local = local_prs(&refs);
+    let mut warnings = Vec::new();
+
+    let mut pr_map: BTreeMap<u64, HistoryPullRequest> =
+        local.into_iter().map(|pr| (pr.number, pr)).collect();
+    let mut extra_heads: Vec<String> = Vec::new();
+
+    if fetch_prs {
+        let github = github_prs(root)?;
+        fetch_missing_pr_objects(root, &github, &mut warnings);
+        for pr in github {
+            if let Some(head) = &pr.head_oid {
+                if object_exists(root, head) {
+                    extra_heads.push(head.clone());
+                }
+            }
+            let merged = merge_pr(pr_map.remove(&pr.number), pr);
+            pr_map.insert(merged.number, merged);
+        }
+    }
+
+    let format_arg = format!("--format={LOG_FORMAT}");
+    let mut roots: Vec<&str> = refs
+        .iter()
+        .map(|reference| reference.oid.as_str())
+        .chain(extra_heads.iter().map(String::as_str))
+        .collect();
+    roots.push(head.as_str());
+    let mut args: Vec<&str> = vec![
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "--reverse",
+        "--date-order",
+        "--no-color",
+        &format_arg,
+        "--name-status",
+        "-M",
+        "--diff-merges=first-parent",
+        "--root",
+    ];
+    // Explicit ref tips (rather than --all) keep refs/stash and notes out of
+    // project history while still walking every branch, remote, tag and PR ref.
+    args.extend(roots);
+    if git::run_git(root, &["rev-parse", "--is-shallow-repository"])
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
+        .unwrap_or(false)
+    {
+        warnings.push(
+            "repository is shallow; history before the shallow boundary is unavailable".to_string(),
+        );
+    }
+    let output = git::run_git(root, &args)?;
+    let mut commits = parse_log(&output.stdout, &mut warnings);
+    attach_refs(&mut commits, &refs);
+
+    let mut prs: Vec<HistoryPullRequest> = pr_map.into_values().collect();
+    prs.sort_by_key(|pr| pr.number);
+
+    let index = HistoryIndex {
+        version: prost_core::HISTORY_VERSION,
+        root: root.to_string_lossy().to_string(),
+        head,
+        built_unix_ms: unix_ms(),
+        build_ms: started.elapsed().as_millis() as u64,
+        commits,
+        refs,
+        prs,
+        warnings,
+    };
+    save(root, &index)?;
+    Ok(index)
+}
+
+pub fn load(root: &Path) -> Result<HistoryIndex> {
+    let path = root.join(HISTORY_FILE);
+    let bytes = fs::read(&path).with_context(|| {
+        format!(
+            "no history index at {}; run `prost history index` first",
+            path.display()
+        )
+    })?;
+    let index: HistoryIndex = bincode::deserialize(&bytes)
+        .with_context(|| format!("failed to decode history index {}", path.display()))?;
+    if index.version != prost_core::HISTORY_VERSION {
+        bail!(
+            "history format {} is not supported by this version (expected {}); run `prost history index`",
+            index.version,
+            prost_core::HISTORY_VERSION
+        );
+    }
+    Ok(index)
+}
+
+pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
+    let dir = root.join(INDEX_DIR);
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let final_path = root.join(HISTORY_FILE);
+    let temp_path = dir.join("history.bin.tmp");
+    {
+        let file = fs::File::create(&temp_path)
+            .with_context(|| format!("failed to create {}", temp_path.display()))?;
+        let mut writer = BufWriter::new(file);
+        bincode::serialize_into(&mut writer, index)
+            .with_context(|| format!("failed to serialize history to {}", temp_path.display()))?;
+        writer.flush()?;
+    }
+    fs::rename(&temp_path, &final_path)
+        .with_context(|| format!("failed to move history index into {}", final_path.display()))?;
+    Ok(())
+}
+
+fn score_text(text_lower: &str, query_lower: &str, terms: &[String]) -> u32 {
+    if query_lower.is_empty() {
+        return 0;
+    }
+    let mut score = 0u32;
+    if text_lower == query_lower {
+        score += 200;
+    } else if text_lower.contains(query_lower) {
+        score += 90;
+    }
+    for term in terms {
+        if text_lower.contains(term) {
+            score += 20;
+        }
+    }
+    score
+}
+
+fn score_files(files: &[HistoryFileChange], query_lower: &str, terms: &[String]) -> u32 {
+    let mut best = 0u32;
+    for file in files {
+        let path = file.path.to_ascii_lowercase();
+        let mut score = 0u32;
+        if !query_lower.is_empty() && path.contains(query_lower) {
+            score += 80;
+        }
+        for term in terms {
+            if path.contains(term) {
+                score += 15;
+            }
+        }
+        best = best.max(score);
+    }
+    best
+}
+
+/// Search commit subjects/bodies/authors/files and PR metadata.
+pub fn search(index: &HistoryIndex, query: &str, limit: usize) -> HistorySearchResponse {
+    let terms = search_terms(query);
+    let query_lower = query.trim().to_ascii_lowercase();
+    let unlimited = limit == 0;
+
+    let mut commit_hits: Vec<HistoryCommitHit> = Vec::new();
+    let mut total_commits = 0usize;
+    for commit in &index.commits {
+        let score = if query_lower.is_empty() {
+            0
+        } else {
+            score_text(&commit.subject.to_ascii_lowercase(), &query_lower, &terms)
+                + score_text(&commit.body.to_ascii_lowercase(), &query_lower, &terms) / 2
+                + score_text(
+                    &commit.author_name.to_ascii_lowercase(),
+                    &query_lower,
+                    &terms,
+                ) / 3
+                + score_files(&commit.files, &query_lower, &terms)
+                + score_text(
+                    &commit.refs.join(" ").to_ascii_lowercase(),
+                    &query_lower,
+                    &terms,
+                ) / 2
+        };
+        if !query_lower.is_empty() && score == 0 {
+            continue;
+        }
+        total_commits += 1;
+        commit_hits.push(HistoryCommitHit {
+            score,
+            commit: commit.clone(),
+        });
+    }
+    commit_hits.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| right.commit.committed_at.cmp(&left.commit.committed_at))
+            .then_with(|| left.commit.oid.cmp(&right.commit.oid))
+    });
+
+    let mut pr_hits: Vec<HistoryPullRequestHit> = Vec::new();
+    let mut total_prs = 0usize;
+    for pr in &index.prs {
+        let score = if query_lower.is_empty() {
+            0
+        } else {
+            let mut score = 0;
+            if let Some(title) = &pr.title {
+                score += score_text(&title.to_ascii_lowercase(), &query_lower, &terms);
+            }
+            if let Some(body) = &pr.body {
+                score += score_text(&body.to_ascii_lowercase(), &query_lower, &terms) / 4;
+            }
+            if let Some(author) = &pr.author {
+                score += score_text(&author.to_ascii_lowercase(), &query_lower, &terms) / 3;
+            }
+            if let Some(head) = &pr.head_ref {
+                score += score_text(&head.to_ascii_lowercase(), &query_lower, &terms) / 2;
+            }
+            if let Some(base) = &pr.base_ref {
+                score += score_text(&base.to_ascii_lowercase(), &query_lower, &terms) / 2;
+            }
+            if let Some(state) = &pr.state {
+                score += score_text(&state.to_ascii_lowercase(), &query_lower, &terms) / 2;
+            }
+            score
+        };
+        if !query_lower.is_empty() && score == 0 {
+            continue;
+        }
+        total_prs += 1;
+        pr_hits.push(HistoryPullRequestHit {
+            score,
+            pr: pr.clone(),
+        });
+    }
+    pr_hits.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| right.pr.updated_at.cmp(&left.pr.updated_at))
+            .then_with(|| right.pr.number.cmp(&left.pr.number))
+    });
+
+    let commits_truncated = !unlimited && total_commits > limit;
+    let prs_truncated = !unlimited && total_prs > limit;
+    if !unlimited {
+        commit_hits.truncate(limit);
+        pr_hits.truncate(limit);
+    }
+    HistorySearchResponse {
+        query: query.to_string(),
+        total_commits,
+        total_prs,
+        commits: commit_hits,
+        prs: pr_hits,
+        hits_truncated: commits_truncated || prs_truncated,
+    }
+}

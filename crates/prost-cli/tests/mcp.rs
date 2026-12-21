@@ -56,6 +56,16 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
         "index failed: {}",
         String::from_utf8_lossy(&index.stderr)
     );
+    let history = Command::new(env!("CARGO_BIN_EXE_prost"))
+        .args(["history", "index", "--repo"])
+        .arg(root)
+        .output()
+        .expect("prost history index");
+    assert!(
+        history.status.success(),
+        "history index failed: {}",
+        String::from_utf8_lossy(&history.stderr)
+    );
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_prost"))
         .args(["mcp", "serve", "--repo"])
@@ -93,7 +103,16 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    for expected in ["context", "search", "refs", "changed", "impact", "explain"] {
+    for expected in [
+        "context",
+        "search",
+        "refs",
+        "changed",
+        "impact",
+        "explain",
+        "history_status",
+        "history_search",
+    ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
 
@@ -156,6 +175,28 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
     stdout.read_line(&mut line).unwrap();
     let bogus: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(bogus["result"]["isError"], true);
+
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": "history_search", "arguments": {"query": "initial"}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let history_search: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(history_search["result"]["isError"], false);
+    let history_payload: serde_json::Value = serde_json::from_str(
+        history_search["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(history_payload["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| hit["commit"]["subject"] == "initial"));
 
     let _ = child.kill();
     let _ = child.wait();
