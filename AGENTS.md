@@ -9,6 +9,10 @@ Call `context` with the task, a revision or an inline diff. MCP tools default
 to JSON; pass `format: "toon"` when token cost matters, or `format: "text"` for
 the human renderer.
 
+On first use of a repository, `prost index --full --fetch-prs` builds the
+current tree, full commit/PR history and prints one combined summary. Omit
+`--fetch-prs` for a strictly local run.
+
 ```json
 {"task": "fix retry billing", "budget": 8000, "rev": "HEAD"}
 ```

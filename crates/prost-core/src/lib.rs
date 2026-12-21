@@ -6,8 +6,10 @@
 
 pub mod history;
 pub mod model;
+pub mod project;
 pub mod text;
 
 pub use history::*;
 pub use model::*;
+pub use project::*;
 pub use text::{estimate_tokens, split_terms, task_terms, truncate_lines};

@@ -38,6 +38,10 @@
   deterministic local top-K merges. File-level parse and reference scans remain
   parallel. On the 1M-line corpus, cold indexing scales from ~7.9 s on one
   thread to ~1.23 s on ten.
+- Added `prost index --full [--fetch-prs]`: one command builds the current-tree
+  and history indexes and prints a combined `ProjectIndexSummary` with files,
+  lines, symbols, refs, commits, PRs, refs, timings, throughput and disk usage.
+  `--fetch-prs` implies `--full`; JSON and TOON output are supported.
 
 ## v0.1.0 — 2026-12-21
 

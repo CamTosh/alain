@@ -12,8 +12,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use prost_core::{
     ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, HistorySearchResponse,
-    HistorySummary, ImpactResponse, Index, IndexSummary, RefsResponse, RevisionSpec,
-    SearchResponse,
+    HistorySummary, ImpactResponse, Index, IndexSummary, ProjectIndexSummary, RefsResponse,
+    RevisionSpec, SearchResponse,
 };
 use prost_engine::Repo;
 use serde::Serialize;
@@ -180,12 +180,17 @@ struct InitArgs {
 struct IndexArgs {
     #[command(flatten)]
     repo: RepoArgs,
-    /// Emit the index summary as compact JSON.
-    #[command(flatten)]
-    output: OutputArgs,
-    /// Print nothing on success.
+    /// Also build the full history index and print one combined project summary.
+    #[arg(long)]
+    full: bool,
+    /// Fetch GitHub PR metadata and missing PR heads (network). Implies --full.
+    #[arg(long)]
+    fetch_prs: bool,
+    /// Print nothing on success (text output only).
     #[arg(long)]
     quiet: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args)]
@@ -445,6 +450,13 @@ fn run_init(args: InitArgs) -> Result<()> {
 fn run_index(args: IndexArgs) -> Result<()> {
     let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
+    if args.full || args.fetch_prs {
+        let summary = repo.index_project(args.fetch_prs)?;
+        if args.quiet && format == OutputFormat::Text {
+            return Ok(());
+        }
+        return emit(format, &summary, &render_project_summary(&summary));
+    }
     let index = repo.index()?;
     let summary = index.summary();
     if format != OutputFormat::Text {
@@ -475,6 +487,99 @@ fn run_index(args: IndexArgs) -> Result<()> {
     );
     print!("{text}");
     Ok(())
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.1} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.1} KB", value / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_rate(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    format_number(value.round().max(0.0) as usize)
+}
+
+fn render_project_summary(summary: &ProjectIndexSummary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "indexed project {}", summary.root);
+    let _ = writeln!(out, "head    {}", summary.head);
+    let _ = writeln!(
+        out,
+        "tree    {} files · {} parsed · {} degraded · {} unsupported · {} symbols · {} refs",
+        format_number(summary.current.files_indexed),
+        format_number(summary.current.files_parsed),
+        format_number(summary.current.files_degraded),
+        format_number(summary.current.files_unsupported),
+        format_number(summary.current.symbols),
+        format_number(summary.current.refs)
+    );
+    let _ = writeln!(
+        out,
+        "        {} lines indexed · {} skipped files",
+        format_number(summary.lines_indexed as usize),
+        format_number(summary.current.files_skipped_total)
+    );
+    let _ = writeln!(
+        out,
+        "history {} commits · {} pull requests · {} refs · {} changed files",
+        format_number(summary.history.commits),
+        format_number(summary.history.pull_requests),
+        format_number(summary.history.refs),
+        format_number(summary.history.unique_files)
+    );
+    let _ = writeln!(
+        out,
+        "        {} roots · {} merges · {} branches · {} remotes · {} tags · {} PR refs · GitHub PRs {}",
+        summary.history.roots,
+        summary.history.merges,
+        summary.history.branches,
+        summary.history.remotes,
+        summary.history.tags,
+        summary.history.pull_refs,
+        if summary.fetch_prs { "fetched" } else { "local only" }
+    );
+    if let (Some(first), Some(last)) = (
+        &summary.history.earliest_commit,
+        &summary.history.latest_commit,
+    ) {
+        let _ = writeln!(out, "        span {first} → {last}");
+    }
+    let _ = writeln!(
+        out,
+        "time    tree {} ms · history {} ms · total {} ms · {} threads",
+        summary.current_index_ms, summary.history_index_ms, summary.elapsed_ms, summary.threads
+    );
+    let _ = writeln!(
+        out,
+        "perf    {} files/s · {} symbols/s · {} refs/s · {} commits/s",
+        format_rate(summary.files_per_second),
+        format_rate(summary.symbols_per_second),
+        format_rate(summary.refs_per_second),
+        format_rate(summary.commits_per_second)
+    );
+    let _ = writeln!(
+        out,
+        "disk    {} tree index · {} history index",
+        format_bytes(summary.index_bytes),
+        format_bytes(summary.history_bytes)
+    );
+    for warning in &summary.warnings {
+        let _ = writeln!(out, "warning {warning}");
+    }
+    out
 }
 
 /// Human-readable index summary, shared by the CLI and MCP `status`/`refresh`.

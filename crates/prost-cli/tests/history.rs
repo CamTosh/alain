@@ -100,3 +100,24 @@ fn history_cli_indexes_status_and_search() {
     assert_eq!(pr["prs"].as_array().unwrap().len(), 1);
     assert_eq!(pr["prs"][0]["pr"]["number"], 3);
 }
+
+#[test]
+fn index_full_prints_the_combined_project_summary() {
+    let temp = fixture();
+    let root = temp.path();
+    let summary: serde_json::Value =
+        serde_json::from_str(&run(root, &["index", "--full", "--format", "json"])).unwrap();
+    assert_eq!(summary["history"]["commits"], 2);
+    assert_eq!(summary["history"]["pull_requests"], 1);
+    assert_eq!(summary["current"]["files_indexed"], 2);
+    assert!(summary["threads"].as_u64().unwrap() >= 1);
+    assert!(summary["history_bytes"].as_u64().unwrap() > 0);
+    assert!(summary["index_bytes"].as_u64().unwrap() > 0);
+    assert!(!summary["fetch_prs"].as_bool().unwrap());
+
+    let text = run(root, &["index", "--full", "--format", "text"]);
+    assert!(text.contains("indexed project"));
+    assert!(text.contains("history"));
+    assert!(text.contains("commits"));
+    assert!(text.contains("tree"));
+}

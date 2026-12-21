@@ -49,9 +49,13 @@ cargo build --release -p prost-cli
 export PATH="$PWD/target/release:$PATH"
 
 prost init
-prost index
+prost index --full --fetch-prs
 prost context "fix retry billing"
 ```
+
+`prost index --full` builds the current-tree index plus every commit/PR and
+prints one combined summary at the end. `--fetch-prs` adds GitHub PR metadata
+and implies `--full`; omit it for a strictly local run.
 
 Or install the binary:
 
@@ -90,6 +94,7 @@ warm index is current. History tools require a `prost history index` run. See
 |---|---|
 | `prost init` | Write `.prost.toml`, ignore `.prost/` |
 | `prost index` | Parse the tree, build symbols/refs/coverage, persist the index |
+| `prost index --full --fetch-prs` | Index current tree, every commit and every GitHub PR, then print one summary |
 | `prost context [task]` | Build the ranked, budgeted context pack |
 | `prost search <query>` | Fast declaration/path lookup |
 | `prost refs <symbol>` | Lexical references, classified code/comment/string/doc |
@@ -130,6 +135,34 @@ hits[1]{id,kind,path,symbol{name,kind,signature,uid,is_public},line,role,score}:
 Text output is for people and is not intended to be parsed; JSON and TOON are
 the machine surfaces. Structured formats include the coverage ledger.
 
+### Whole project in one command
+
+```bash
+prost index --full --fetch-prs
+# strictly local, no GitHub metadata:
+prost index --full
+```
+
+The command builds both indexes and prints one final summary: current files,
+lines, declarations and references; commits, roots, merges, refs and PRs;
+per-index wall time, total time, worker threads, throughput and disk footprint.
+On the reference project the summary looks like:
+
+```text
+indexed project /path/to/project
+head    f269119a5d8e9460a3bc8aadafce3ff6d98c203e
+tree    580 files · 580 parsed · 0 degraded · 33 unsupported · 7,641 symbols · 160,636 refs
+        138,725 lines indexed · 35 skipped files
+history 468 commits · 19 pull requests · 31 refs · 7,273 changed files
+        1 roots · 21 merges · 16 branches · 15 remotes · 0 tags · 0 PR refs · GitHub PRs fetched
+        span 2025-12-26T22:23:26Z → 2026-12-18T16:19:06+01:00
+time    tree 261 ms · history 3018 ms · total 3280 ms · 10 threads
+perf    2,222 files/s · 29,276 symbols/s · 615,464 refs/s · 155 commits/s
+disk    10.3 MB tree index · 1.3 MB history index
+```
+
+`--format json` or `--format toon` emits the same structure as a
+`ProjectIndexSummary`.
 ### Full history: every commit and PR
 
 `prost history index` walks every commit reachable from every branch, remote
@@ -264,7 +297,7 @@ cdiff.
 | Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
 | 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,260 ms** | **0.001 ms** | **0.136 ms** | **1.25 ms** |
-| Prost's own repo at v0.1 (204 files · 3,525 symbols · 48,541 refs) | **108 ms** | **0.014 ms** | **0.887 ms** | **1.10 ms** |
+| Prost's own repo at v0.1 (205 files · 3,555 symbols · 49,216 refs) | **95 ms** | **0.014 ms** | **0.820 ms** | **1.10 ms** |
 
 The cold index measurement includes parallel parsing, declaration extraction and
 the global identifier scan; `prost index` adds the cache write on top of that.
@@ -280,11 +313,11 @@ deterministic top-K merges). On the 1M-line corpus, `--threads 1` takes ~7.9 s
 to index and `--threads 10` takes ~1.23 s; the scaling table is in
 [docs/benchmarks.md](docs/benchmarks.md).
 
-A real 615-file project indexed in 191 ms (580 parsed files, 7,641 declarations,
-160,636 references). Its full history index — 468 project commits across 31
-refs, 19 PRs and 7,273 distinct changed file paths — built in 2.46 s including
-GitHub PR metadata. Stashes are excluded from project history; details are in
-[docs/benchmarks.md](docs/benchmarks.md).
+A real 615-file project: current-tree index in 261 ms (580 parsed files, 138,725
+lines, 7,641 declarations, 160,636 references), full history in 3.02 s (468
+project commits across 31 refs, 19 PRs, 7,273 changed file paths) including
+GitHub PR metadata; 3.28 s total on 10 worker threads. Stashes are excluded
+from project history; details are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Architecture
 

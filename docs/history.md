@@ -5,16 +5,22 @@ and pull-request history. It does not replace the current-tree index used by
 `context`; semantic change detection remains on demand through cdiff.
 
 ```bash
-# everything reachable from local branches, remotes, tags and local PR refs
-prost history index
+# one command: current tree + full history + one combined summary
+prost index --full --fetch-prs
 
-# also enrich PRs from GitHub and fetch PR head objects that are not local
+# history only
+prost history index
 prost history index --fetch-prs
 
 prost history status
 prost history search "watch sources"
 prost history search "src/db.ts" --limit 10 --format toon
 ```
+
+`prost index --full` builds both the current-tree index and the history index;
+`--fetch-prs` adds GitHub PR metadata and implies `--full`. The combined summary
+is printed at the end (use `--format json` or `--format toon` for the typed
+`ProjectIndexSummary`).
 
 The same index is readable through MCP as `history_status` and
 `history_search`; building it remains an explicit CLI action.

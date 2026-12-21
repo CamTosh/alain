@@ -54,13 +54,13 @@ merge is deterministic. Above ten threads the machine has no more cores to give.
 
 ## Prost repository
 
-At v0.1 (204 files, 3,525 declarations, 48,541 references):
+At v0.1 (205 files, 3,555 declarations, 49,216 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 108 ms |
+| Cold index | 95 ms |
 | Search, exact name | 0.014 ms p50 |
-| Refs | 0.887 ms p50 |
+| Refs | 0.820 ms p50 |
 | Context, task-only | 1.10 ms p50 |
 
 ## Reproduce
@@ -88,14 +88,15 @@ agent-level token or latency claim.
 
 One real production repository, run in place on 2026-12-22:
 
-- 615 tracked files; 580 parsed, 33 unsupported;
-- 7,641 declarations and 160,636 indexed references;
-- current-tree index: 191 ms;
+- 615 tracked files; 580 parsed, 33 unsupported, 35 skipped;
+- 138,725 lines, 7,641 declarations and 160,636 indexed references;
+- current-tree index: 261 ms;
 - project history: 468 commits across branches and remotes (1 root, 21 merges,
   31 refs, 7,273 distinct changed file paths; stash-only commits excluded);
 - 19 GitHub pull requests attached through `gh` metadata;
-- history index build: 2,458 ms including GitHub API metadata. All PR head and
-  base objects were already local, so no `git fetch` was needed;
+- full command: 3,280 ms wall on 10 worker threads (tree 261 ms + history
+  3,018 ms). All PR head and base objects were already local, so no `git fetch`
+  was needed;
 - context on the latest commit: 2 changed files, 2 changed declarations, 18
   files and 19 symbols in a 2,215 / 8,000-token pack, with 1 changed file
   reported as unparsed (generated `package-lock.json`).

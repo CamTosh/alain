@@ -15,10 +15,12 @@ mod refscan;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use std::time::Instant;
+
 use prost_core::{
     ContextRequest, ContextResponse, ExplainResponse, HistoryIndex, HistorySearchResponse,
-    HistorySummary, ImpactResponse, Index, IndexSummary, RefsResponse, RevisionSpec,
-    SearchResponse,
+    HistorySummary, ImpactResponse, Index, IndexSummary, ProjectIndexSummary, RefsResponse,
+    RevisionSpec, SearchResponse,
 };
 
 pub use config::{
@@ -154,6 +156,99 @@ impl Repo {
         Ok(history::search(&index, query, limit))
     }
 
+    /// Build the current-tree index and the full history index in one call.
+    ///
+    /// `fetch_prs` explicitly opts into GitHub PR metadata and missing PR head
+    /// objects. The returned summary is the one printed by `prost index --full`.
+    pub fn index_project(&self, fetch_prs: bool) -> Result<ProjectIndexSummary> {
+        let started = Instant::now();
+        let current_started = Instant::now();
+        let current_index = self.index()?;
+        let current_index_ms = current_started.elapsed().as_millis() as u64;
+        let history_started = Instant::now();
+        let history_index = self.build_history_index(fetch_prs)?;
+        let history_index_ms = history_started.elapsed().as_millis() as u64;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let current = current_index.summary();
+        let history = history_index.summary();
+        let lines_indexed: u64 = current_index
+            .files
+            .iter()
+            .map(|file| file.lines as u64)
+            .sum();
+        let rate = |count: usize, ms: u64| -> f64 {
+            if ms == 0 {
+                0.0
+            } else {
+                count as f64 * 1000.0 / ms as f64
+            }
+        };
+        Ok(ProjectIndexSummary {
+            root: current_index.root.clone(),
+            head: current_index.head.clone(),
+            fetch_prs,
+            threads: rayon::current_num_threads(),
+            elapsed_ms,
+            current_index_ms,
+            history_index_ms,
+            lines_indexed,
+            index_bytes: file_size(
+                &self
+                    .root
+                    .join(crate::indexer::index_path(self.root.as_path())),
+            ),
+            history_bytes: file_size(&self.root.join(crate::config::HISTORY_FILE)),
+            files_per_second: rate(current.files_indexed, current_index_ms),
+            symbols_per_second: rate(current.symbols, current_index_ms),
+            refs_per_second: rate(current.refs, current_index_ms),
+            commits_per_second: rate(history.commits, history_index_ms),
+            warnings: history_index.warnings.clone(),
+            current,
+            history,
+        })
+    }
+
+    /// Return the current persisted project index summary without rebuilding.
+    pub fn project_index_summary(&self) -> Result<ProjectIndexSummary> {
+        let index = self.ensure_index()?;
+        let history_index = self.load_history_index()?;
+        let current = index.summary();
+        let history = history_index.summary();
+        let current_index_ms = current.build_ms;
+        let history_index_ms = history.build_ms;
+        let lines_indexed: u64 = index.files.iter().map(|file| file.lines as u64).sum();
+        let rate = |count: usize, ms: u64| -> f64 {
+            if ms == 0 {
+                0.0
+            } else {
+                count as f64 * 1000.0 / ms as f64
+            }
+        };
+        Ok(ProjectIndexSummary {
+            root: current.root.clone(),
+            head: current.head.clone(),
+            fetch_prs: history_index.prs.iter().any(|pr| pr.source == "github"),
+            threads: rayon::current_num_threads(),
+            elapsed_ms: current_index_ms.saturating_add(history_index_ms),
+            current_index_ms,
+            history_index_ms,
+            lines_indexed,
+            index_bytes: file_size(
+                &self
+                    .root
+                    .join(crate::indexer::index_path(self.root.as_path())),
+            ),
+            history_bytes: file_size(&self.root.join(crate::config::HISTORY_FILE)),
+            files_per_second: rate(current.files_indexed, current_index_ms),
+            symbols_per_second: rate(current.symbols, current_index_ms),
+            refs_per_second: rate(current.refs, current_index_ms),
+            commits_per_second: rate(history.commits, history_index_ms),
+            warnings: history_index.warnings.clone(),
+            current,
+            history,
+        })
+    }
+
     pub fn has_head(&self) -> bool {
         !git::current_head_or_empty(&self.root).is_empty()
     }
@@ -189,4 +284,10 @@ pub fn build_context(
 ) -> Result<ContextResponse> {
     let repo = Repo::open(root)?;
     repo.context(index, request)
+}
+
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
 }

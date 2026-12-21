@@ -172,3 +172,21 @@ impl CommitFiles for prost_core::HistoryCommit {
         self.files.iter().find(|file| file.path == path)
     }
 }
+
+#[test]
+fn project_index_summary_combines_tree_and_history() {
+    let (temp, _, _) = fixture();
+    let repo = Repo::open(temp.path()).unwrap();
+    let summary = repo.index_project(false).unwrap();
+    assert_eq!(summary.history.commits, 4);
+    assert_eq!(summary.history.pull_requests, 1);
+    assert!(summary.current.files_indexed >= 4);
+    assert!(summary.current.symbols >= 4);
+    assert!(summary.lines_indexed > 0);
+    assert!(summary.index_bytes > 0);
+    assert!(summary.history_bytes > 0);
+    assert!(summary.threads >= 1);
+    assert!(!summary.fetch_prs);
+    assert!(summary.files_per_second >= 0.0);
+    assert!(summary.symbols_per_second >= 0.0);
+}
