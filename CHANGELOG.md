@@ -42,6 +42,12 @@
   and history indexes and prints a combined `ProjectIndexSummary` with files,
   lines, symbols, refs, commits, PRs, refs, timings, throughput and disk usage.
   `--fetch-prs` implies `--full`; JSON and TOON output are supported.
+- The full build overlaps the Rayon-parallel tree index with the history
+  build, derives the GitHub slug from the git remote instead of an extra `gh`
+  call, and batch-checks PR head/base objects in one `git cat-file` process.
+  A full run on the reference project dropped from ~3.28 s to ~2.16 s engine
+  time (3.04 s process wall); history remains git/network-bound and is not
+  CPU-saturating.
 
 ## v0.1.0 — 2026-12-21
 

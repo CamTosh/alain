@@ -90,13 +90,15 @@ One real production repository, run in place on 2026-12-22:
 
 - 615 tracked files; 580 parsed, 33 unsupported, 35 skipped;
 - 138,725 lines, 7,641 declarations and 160,636 indexed references;
-- current-tree index: 261 ms;
+- current-tree index: 257 ms;
 - project history: 468 commits across branches and remotes (1 root, 21 merges,
   31 refs, 7,273 distinct changed file paths; stash-only commits excluded);
 - 19 GitHub pull requests attached through `gh` metadata;
-- full command: 3,280 ms wall on 10 worker threads (tree 261 ms + history
-  3,018 ms). All PR head and base objects were already local, so no `git fetch`
-  was needed;
+- full command: 3.04 s process wall on 10 worker threads; engine summary 2.16 s
+  (tree 257 ms + history 2,154 ms, overlapping). Measured 1.94 s user + 0.24 s
+  sys, i.e. about 0.72 CPU cores on average. The history phase is one `git log`
+  process plus GitHub API and does not saturate the pool. All PR head and base
+  objects were already local, so no `git fetch` was needed;
 - context on the latest commit: 2 changed files, 2 changed declarations, 18
   files and 19 symbols in a 2,215 / 8,000-token pack, with 1 changed file
   reported as unparsed (generated `package-lock.json`).

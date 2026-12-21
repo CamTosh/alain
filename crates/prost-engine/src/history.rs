@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -143,8 +143,72 @@ fn local_prs(refs: &[HistoryRef]) -> Vec<HistoryPullRequest> {
     by_number.into_values().collect()
 }
 
-fn object_exists(root: &Path, oid: &str) -> bool {
-    git::run_git(root, &["cat-file", "-e", &format!("{oid}^{{commit}}")]).is_ok()
+fn github_slug(root: &Path) -> Option<String> {
+    let url = git::git_stdout(root, &["remote", "get-url", "origin"]).ok()?;
+    let url = url.trim();
+    let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("ssh://git@github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("https://github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("git://github.com/") {
+        rest
+    } else {
+        return None;
+    };
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// Check many object ids in one `git cat-file --batch-check` process.
+fn missing_objects(root: &Path, oids: &[String]) -> Result<std::collections::BTreeSet<String>> {
+    let unique: std::collections::BTreeSet<&str> = oids.iter().map(String::as_str).collect();
+    if unique.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "--batch-check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to start git cat-file --batch-check")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for oid in &unique {
+            writeln!(stdin, "{oid}")?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .context("failed to finish git cat-file --batch-check")?;
+    if !output.status.success() {
+        bail!(
+            "git cat-file --batch-check failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let mut missing = std::collections::BTreeSet::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(oid), Some(kind)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if kind != "commit" {
+            missing.insert(oid.to_string());
+        }
+    }
+    Ok(missing)
 }
 
 fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -165,18 +229,22 @@ fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 fn github_prs(root: &Path) -> Result<Vec<HistoryPullRequest>> {
-    let slug = gh(
-        root,
-        &[
-            "repo",
-            "view",
-            "--json",
-            "nameWithOwner",
-            "-q",
-            ".nameWithOwner",
-        ],
-    )?;
-    let slug = String::from_utf8_lossy(&slug).trim().to_string();
+    let slug = if let Some(slug) = github_slug(root) {
+        slug
+    } else {
+        let slug = gh(
+            root,
+            &[
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner",
+                "-q",
+                ".nameWithOwner",
+            ],
+        )?;
+        String::from_utf8_lossy(&slug).trim().to_string()
+    };
     if slug.is_empty() {
         bail!(
             "gh could not determine the GitHub repository for {}",
@@ -237,13 +305,34 @@ fn github_prs(root: &Path) -> Result<Vec<HistoryPullRequest>> {
     Ok(prs)
 }
 
-fn fetch_missing_pr_objects(root: &Path, prs: &[HistoryPullRequest], warnings: &mut Vec<String>) {
+fn fetch_missing_pr_objects(
+    root: &Path,
+    prs: &[HistoryPullRequest],
+    warnings: &mut Vec<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut all_oids = Vec::new();
+    let mut head_oids = Vec::new();
     for pr in prs {
         if let Some(head) = &pr.head_oid {
-            if !object_exists(root, head) {
+            all_oids.push(head.clone());
+            head_oids.push(head.clone());
+        }
+        if let Some(base) = &pr.base_oid {
+            all_oids.push(base.clone());
+        }
+    }
+    let mut missing = missing_objects(root, &all_oids).unwrap_or_else(|error| {
+        warnings.push(format!("could not check PR objects: {error:#}"));
+        std::collections::BTreeSet::new()
+    });
+    for pr in prs {
+        if let Some(head) = &pr.head_oid {
+            if missing.contains(head) {
                 let refspec = format!("pull/{}/head", pr.number);
                 match git::run_git(root, &["fetch", "origin", &refspec]) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        missing.remove(head);
+                    }
                     Err(error) => warnings.push(format!(
                         "PR #{} head {} could not be fetched: {error:#}",
                         pr.number, head
@@ -252,10 +341,12 @@ fn fetch_missing_pr_objects(root: &Path, prs: &[HistoryPullRequest], warnings: &
             }
         }
         if let Some(base) = &pr.base_oid {
-            if !object_exists(root, base) {
+            if missing.contains(base) {
                 if let Some(base_ref) = &pr.base_ref {
                     match git::run_git(root, &["fetch", "origin", base_ref]) {
-                        Ok(_) => {}
+                        Ok(_) => {
+                            missing.remove(base);
+                        }
                         Err(error) => warnings.push(format!(
                             "PR #{} base {} could not be fetched: {error:#}",
                             pr.number, base
@@ -265,6 +356,12 @@ fn fetch_missing_pr_objects(root: &Path, prs: &[HistoryPullRequest], warnings: &
             }
         }
     }
+    let mut remaining = missing_objects(root, &head_oids).unwrap_or_else(|error| {
+        warnings.push(format!("could not re-check PR heads: {error:#}"));
+        head_oids.iter().cloned().collect()
+    });
+    remaining.retain(|oid| head_oids.contains(oid));
+    remaining
 }
 
 fn merge_pr(local: Option<HistoryPullRequest>, github: HistoryPullRequest) -> HistoryPullRequest {
@@ -394,10 +491,10 @@ pub fn build(root: &Path, fetch_prs: bool) -> Result<HistoryIndex> {
 
     if fetch_prs {
         let github = github_prs(root)?;
-        fetch_missing_pr_objects(root, &github, &mut warnings);
+        let remaining_missing = fetch_missing_pr_objects(root, &github, &mut warnings);
         for pr in github {
             if let Some(head) = &pr.head_oid {
-                if object_exists(root, head) {
+                if !remaining_missing.contains(head) {
                     extra_heads.push(head.clone());
                 }
             }

@@ -172,8 +172,8 @@ tree    580 files · 580 parsed · 0 degraded · 33 unsupported · 7,641 symbols
 history 468 commits · 19 pull requests · 31 refs · 7,273 changed files
         1 roots · 21 merges · 16 branches · 15 remotes · 0 tags · 0 PR refs · GitHub PRs fetched
         span 2025-12-26T22:23:26Z → 2026-12-18T16:19:06+01:00
-time    tree 261 ms · history 3018 ms · total 3280 ms · 10 threads
-perf    2,222 files/s · 29,276 symbols/s · 615,464 refs/s · 155 commits/s
+time    tree 257 ms · history 2154 ms · total 2163 ms · 10 threads
+perf    2,257 files/s · 29,732 symbols/s · 625,043 refs/s · 217 commits/s
 disk    10.3 MB tree index · 1.3 MB history index
 ```
 
@@ -329,11 +329,12 @@ deterministic top-K merges). On the 1M-line corpus, `--threads 1` takes ~7.9 s
 to index and `--threads 10` takes ~1.23 s; the scaling table is in
 [docs/benchmarks.md](docs/benchmarks.md).
 
-A real 615-file project: current-tree index in 261 ms (580 parsed files, 138,725
-lines, 7,641 declarations, 160,636 references), full history in 3.02 s (468
+A real 615-file project: current-tree index in 257 ms (580 parsed files, 138,725
+lines, 7,641 declarations, 160,636 references), full history in 2.15 s (468
 project commits across 31 refs, 19 PRs, 7,273 changed file paths) including
-GitHub PR metadata; 3.28 s total on 10 worker threads. Stashes are excluded
-from project history; details are in [docs/benchmarks.md](docs/benchmarks.md).
+GitHub PR metadata; 2.16 s engine total, with tree and history overlapping, on
+10 worker threads. Stashes are excluded from project history; details and the
+CPU-utilization note are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Architecture
 

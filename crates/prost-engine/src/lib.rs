@@ -162,12 +162,35 @@ impl Repo {
     /// objects. The returned summary is the one printed by `prost index --full`.
     pub fn index_project(&self, fetch_prs: bool) -> Result<ProjectIndexSummary> {
         let started = Instant::now();
-        let current_started = Instant::now();
-        let current_index = self.index()?;
-        let current_index_ms = current_started.elapsed().as_millis() as u64;
-        let history_started = Instant::now();
-        let history_index = self.build_history_index(fetch_prs)?;
-        let history_index_ms = history_started.elapsed().as_millis() as u64;
+        git::ensure_local_exclude(&self.root, ".prost/")?;
+        // The tree build is Rayon-parallel and the history build is dominated by
+        // git/gh subprocesses; overlapping them uses otherwise idle cores while
+        // the history process runs. The two writes target different files.
+        let (current, history) =
+            std::thread::scope(|scope| -> Result<((u64, Index), (u64, HistoryIndex))> {
+                let root = &self.root;
+                let config = &self.config;
+                let current = scope.spawn(move || -> Result<(u64, Index)> {
+                    let started = Instant::now();
+                    let index = indexer::build(root, config)?;
+                    indexer::save(root, &index)?;
+                    Ok((started.elapsed().as_millis() as u64, index))
+                });
+                let history = scope.spawn(move || -> Result<(u64, HistoryIndex)> {
+                    let started = Instant::now();
+                    let index = history::build(root, fetch_prs)?;
+                    Ok((started.elapsed().as_millis() as u64, index))
+                });
+                let current = current
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("current-tree worker thread panicked"))??;
+                let history = history
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("history worker thread panicked"))??;
+                Ok((current, history))
+            })?;
+        let (current_index_ms, current_index) = current;
+        let (history_index_ms, history_index) = history;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let current = current_index.summary();
         let history = history_index.summary();
@@ -192,11 +215,7 @@ impl Repo {
             current_index_ms,
             history_index_ms,
             lines_indexed,
-            index_bytes: file_size(
-                &self
-                    .root
-                    .join(crate::indexer::index_path(self.root.as_path())),
-            ),
+            index_bytes: file_size(&crate::indexer::index_path(&self.root)),
             history_bytes: file_size(&self.root.join(crate::config::HISTORY_FILE)),
             files_per_second: rate(current.files_indexed, current_index_ms),
             symbols_per_second: rate(current.symbols, current_index_ms),
