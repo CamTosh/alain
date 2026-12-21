@@ -18,6 +18,9 @@
 - Added `--format text|json|toon` to every CLI data command and a per-tool
   `format` argument to MCP. `--json` remains the shorthand for JSON; `agent` and
   `human` are aliases. MCP defaults to JSON and CLI defaults to text.
+- Fixed changed-file accounting for ordinary edits: the changed summary and
+  coverage now list every file from git's `--name-status`, not only cdiff's
+  add/delete/rename rows. A one-file modification now reports one file.
 
 ## v0.1.0 — 2026-12-21
 

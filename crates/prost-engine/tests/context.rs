@@ -148,7 +148,15 @@ export function chargeCard(amount: number) {
         serde_json::to_string(&second).unwrap()
     );
     assert!(first.tokens <= first.budget);
+    assert_eq!(first.changed.file_count, 1);
+    assert_eq!(first.coverage.changed_files, 1);
+    assert_eq!(first.coverage.changed_files_in_index, 1);
     assert_eq!(first.coverage.changed_files_unparsed, 0);
+    assert!(first
+        .changed
+        .files
+        .iter()
+        .any(|file| file.path == "src/retry.ts" && file.change == "modify"));
     assert!(first.items.iter().any(|item| item.is_changed
         && item
             .symbol

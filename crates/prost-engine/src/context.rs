@@ -8,11 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use cdiff_core::schema::{
     Detail, DiffRequest, DiffResponse, FileChangeType, ImpactMode, Options, RequestSource,
 };
 use cdiff_engine::Engine;
+use cdiff_git::GitRepo;
 use prost_core::{
     estimate_tokens, task_terms, ChangedFileSummary, ChangedSummary, ChangedSymbolSummary,
     ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
@@ -85,10 +86,17 @@ fn execute_cdiff(root: &Path, resolved: &ResolvedRevision) -> Result<DiffRespons
 
 fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeContext> {
     let response = execute_cdiff(root, resolved)?;
+    // cdiff's `file_changes` rows only carry add/delete/rename/move; the full
+    // file list comes from git's --name-status, the same way cdiff's manifest
+    // counts files. This keeps "changed files" honest for ordinary edits.
+    let git_repo = GitRepo::open(root).context("failed to open git for changed-file listing")?;
+    let changed_entries = git_repo
+        .changed_file_entries(&resolved.from, &resolved.to, resolved.merge_base)
+        .context("failed to list changed files")?;
     let mut summary = ChangedSummary {
         revision: Some(resolved.clone()),
         source: "cdiff".to_string(),
-        file_count: response.file_changes.len(),
+        file_count: changed_entries.len(),
         symbol_count: response.changes.len(),
         files: Vec::new(),
         symbols: Vec::new(),
@@ -102,20 +110,33 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
             .collect(),
     };
     let mut changed_files = BTreeSet::new();
-    for file in &response.file_changes {
-        let path = file
-            .new_path
+    for entry in &changed_entries {
+        let old_path = entry.old_path.clone();
+        let new_path = entry.new_path.clone();
+        let path = new_path
             .clone()
-            .or_else(|| file.old_path.clone())
+            .or_else(|| old_path.clone())
             .unwrap_or_default();
-        if !path.is_empty() {
-            changed_files.insert(path.clone());
+        if path.is_empty() {
+            continue;
         }
+        let role_path = new_path
+            .as_deref()
+            .or(old_path.as_deref())
+            .unwrap_or_default()
+            .to_string();
+        let kind = response
+            .file_changes
+            .iter()
+            .find(|file| file.old_path == old_path && file.new_path == new_path)
+            .map(|file| file_change_str(file.kind))
+            .unwrap_or("modify");
+        changed_files.insert(path.clone());
         summary.files.push(ChangedFileSummary {
-            path: path.clone(),
-            old_path: file.old_path.clone(),
-            change: file_change_str(file.kind).to_string(),
-            role: Some(FileRole::from_path(&path)),
+            path,
+            old_path,
+            change: kind.to_string(),
+            role: Some(FileRole::from_path(&role_path)),
         });
     }
     let mut changed_symbols = Vec::new();

@@ -142,7 +142,8 @@ declarations.
 Revision selectors; default `HEAD..worktree`. Returns `ChangedSummary` (the same
 object embedded in `context`): revision, source, file count, symbol count,
 bounded file/symbol lists, by-type counts, truncation flag, warnings. Semantic
-source is cdiff.
+source is cdiff. The file list is the full git changed-file set (modified files
+included); semantic changes may cover fewer files.
 
 ## `impact`
 

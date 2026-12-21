@@ -4,7 +4,15 @@
     "by_type": {
       "modify": 1
     },
-    "file_count": 0,
+    "file_count": 1,
+    "files": [
+      {
+        "change": "modify",
+        "old_path": "src/retry.ts",
+        "path": "src/retry.ts",
+        "role": "source"
+      }
+    ],
     "lists_truncated": false,
     "revision": {
       "from": "HEAD",
@@ -27,7 +35,7 @@
     ]
   },
   "coverage": {
-    "changed_files": 0,
+    "changed_files": 1,
     "changed_files_in_index": 1,
     "changed_files_unparsed": 0,
     "files_degraded": 0,
