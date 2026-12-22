@@ -70,6 +70,7 @@ pub fn task_terms(text: &str) -> Vec<String> {
 
 pub const TASK_TERM_LIMIT: usize = 128;
 pub const TASK_TITLE_WEIGHT: u32 = 2;
+pub const TASK_CODE_WEIGHT: u32 = 2;
 
 /// A task term with its relative importance. The first substantive line is
 /// the task summary; later lines are details and weigh less.
@@ -87,26 +88,112 @@ pub fn task_terms_weighted(text: &str) -> Vec<TaskTerm> {
     let cleaned = task_text(text);
     let mut terms: Vec<TaskTerm> = Vec::new();
     let mut title_seen = false;
+    let mut fence: Option<char> = None;
     for line in cleaned.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        let weight = if title_seen { 1 } else { TASK_TITLE_WEIGHT };
-        title_seen = true;
-        for term in split_terms(line) {
-            if term.len() < 2 || TASK_STOPWORDS.contains(&term.as_str()) {
+        if let Some(marker) = fence {
+            if line.trim().starts_with(&marker.to_string().repeat(3)) {
+                fence = None;
                 continue;
             }
-            if let Some(existing) = terms.iter_mut().find(|existing| existing.text == term) {
-                if weight > existing.weight {
-                    existing.weight = weight;
-                }
-            } else if terms.len() < TASK_TERM_LIMIT {
-                terms.push(TaskTerm { text: term, weight });
-            }
+            add_task_terms(&mut terms, line, TASK_CODE_WEIGHT);
+            continue;
+        }
+        if line.trim().starts_with("```") || line.trim().starts_with("~~~") {
+            fence = Some(if line.trim().starts_with("```") {
+                '`'
+            } else {
+                '~'
+            });
+            continue;
+        }
+        let weight = if title_seen { 1 } else { TASK_TITLE_WEIGHT };
+        title_seen = true;
+        for (segment, is_code) in inline_code_segments(line) {
+            add_task_terms(
+                &mut terms,
+                &segment,
+                if is_code { TASK_CODE_WEIGHT } else { weight },
+            );
         }
     }
     terms
+}
+
+fn add_task_terms(terms: &mut Vec<TaskTerm>, text: &str, weight: u32) {
+    for term in split_terms(text) {
+        if term.len() < 2 || TASK_STOPWORDS.contains(&term.as_str()) {
+            continue;
+        }
+        if let Some(existing) = terms.iter_mut().find(|existing| existing.text == term) {
+            if weight > existing.weight {
+                existing.weight = weight;
+            }
+        } else if terms.len() < TASK_TERM_LIMIT {
+            terms.push(TaskTerm { text: term, weight });
+        }
+    }
+}
+
+fn inline_code_segments(line: &str) -> Vec<(String, bool)> {
+    let mut segments = Vec::new();
+    let bytes = line.as_bytes();
+    let mut cursor = 0usize;
+    let mut normal_start = 0usize;
+    while cursor < bytes.len() {
+        if bytes[cursor] != b'`' {
+            cursor += 1;
+            continue;
+        }
+        let run_start = cursor;
+        let mut run = 0usize;
+        while cursor < bytes.len() && bytes[cursor] == b'`' {
+            cursor += 1;
+            run += 1;
+        }
+        if normal_start < run_start {
+            segments.push((line[normal_start..run_start].to_string(), false));
+        }
+        let delimiter = run;
+        let code_start = cursor;
+        let mut close = None;
+        let mut scan = cursor;
+        while scan < bytes.len() {
+            if bytes[scan] != b'`' {
+                scan += 1;
+                continue;
+            }
+            let candidate = scan;
+            let mut candidate_run = 0usize;
+            while scan < bytes.len() && bytes[scan] == b'`' {
+                scan += 1;
+                candidate_run += 1;
+            }
+            if candidate_run >= delimiter {
+                close = Some((candidate, scan));
+                break;
+            }
+        }
+        if let Some((close_start, close_end)) = close {
+            if code_start < close_start {
+                segments.push((line[code_start..close_start].to_string(), true));
+            }
+            normal_start = close_end;
+            cursor = close_end;
+        } else {
+            if code_start < bytes.len() {
+                segments.push((line[code_start..].to_string(), true));
+            }
+            normal_start = bytes.len();
+            cursor = bytes.len();
+        }
+    }
+    if normal_start < bytes.len() {
+        segments.push((line[normal_start..].to_string(), false));
+    }
+    segments
 }
 
 /// Strip URL, media and issue-template noise from a task while preserving
@@ -574,6 +661,32 @@ mod tests {
             .expect("body term");
         assert_eq!(command.weight, TASK_TITLE_WEIGHT);
         assert_eq!(recents.weight, 1);
+    }
+
+    #[test]
+    fn task_terms_boost_inline_and_fenced_code() {
+        let inline = task_terms_weighted("Use `maskUnits` in SVG\n\nbody mask");
+        for expected in ["mask", "units"] {
+            let found = inline
+                .iter()
+                .find(|term| term.text == expected)
+                .expect("inline code term");
+            assert_eq!(found.weight, TASK_CODE_WEIGHT);
+        }
+        let svg = inline
+            .iter()
+            .find(|term| term.text == "svg")
+            .expect("title prose term");
+        assert_eq!(svg.weight, TASK_TITLE_WEIGHT);
+
+        let fenced = task_terms_weighted("Title\n\n```\nrestoreElement\n```\nplain\n");
+        for expected in ["restore", "element"] {
+            let found = fenced
+                .iter()
+                .find(|term| term.text == expected)
+                .expect("fenced code term");
+            assert_eq!(found.weight, TASK_CODE_WEIGHT);
+        }
     }
 
     #[test]
