@@ -680,3 +680,43 @@ fn task_only_pack_falls_back_to_docs_when_no_code_matches() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn task_only_pack_prefers_title_paths_over_body_paths() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/widget.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    write(
+        root,
+        "src/panel.ts",
+        "export function beta() { return 1; }\n",
+    );
+    commit_all(root, "path weight fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "widget\n\npanel".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(
+        paths.contains(&"src/widget.ts") && paths.contains(&"src/panel.ts"),
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths[0], "src/widget.ts",
+        "title path should rank first: {paths:?}"
+    );
+}

@@ -775,6 +775,7 @@ fn task_mentions_support(text: &str) -> bool {
 struct TaskPathHit {
     file_id: u32,
     score: u32,
+    max_weight: u32,
     matched_terms: Vec<String>,
     pool: TaskPool,
 }
@@ -795,6 +796,12 @@ fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
             hits: Vec::new(),
         };
     }
+    let max_query_weight = terms
+        .iter()
+        .map(|term| term.weight)
+        .max()
+        .unwrap_or(1)
+        .max(1);
 
     let mut tokens: Vec<(u32, Vec<String>)> = Vec::new();
     let mut df: HashMap<String, u32> = HashMap::new();
@@ -829,11 +836,13 @@ fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
         };
         let mut matched_terms = Vec::new();
         let mut weighted = 0u32;
+        let mut max_term_weight = 0u32;
         for term in terms {
             if stem_tokens.iter().any(|token| token == &term.text) {
                 let count = df.get(&term.text).copied().unwrap_or(1).max(1);
                 let weight = (180u32 / (1 + count)).max(8);
                 weighted = weighted.saturating_add(weight.saturating_mul(term.weight));
+                max_term_weight = max_term_weight.max(term.weight);
                 if !matched_terms.contains(&term.text) {
                     matched_terms.push(term.text.clone());
                 }
@@ -846,9 +855,24 @@ fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
         hits.push(TaskPathHit {
             file_id,
             score: weighted,
+            max_weight: max_term_weight,
             matched_terms,
             pool,
         });
+    }
+
+    // Only down-rank body-only path matches when a title/inline-code path match
+    // actually exists. If the body is the only file-name evidence, keep it strong.
+    let has_high_tier_code_path = hits
+        .iter()
+        .any(|hit| hit.pool == TaskPool::Code && hit.max_weight >= 2);
+    for hit in &mut hits {
+        let base = if max_query_weight <= 1 || !has_high_tier_code_path {
+            250
+        } else {
+            250u32.saturating_mul(hit.max_weight.saturating_sub(1)) / (max_query_weight - 1)
+        };
+        hit.score = base.saturating_add(hit.score);
     }
 
     hits.sort_by(|left, right| {
@@ -1114,7 +1138,7 @@ fn add_task_path_candidates(
             .collect::<Vec<_>>()
             .join(", ");
         let reason = format!("matches task file name: {matched}");
-        let score = 250u32.saturating_add(hit.score);
+        let score = hit.score;
         let candidate = match file_representative_symbol(index, hit.file_id) {
             Some(symbol) => {
                 let mut candidate =
