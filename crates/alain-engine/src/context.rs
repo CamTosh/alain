@@ -634,6 +634,11 @@ fn score_task_symbol(
 
 type TaskHit = (u32, u32, u128);
 
+const TASK_CODE_POOL: usize = 32;
+const TASK_DECLARATIONS_PER_FILE: usize = 2;
+const TASK_DECLARATIONS: usize = 14;
+const TASK_DIVERSITY_TERM_THRESHOLD: usize = 16;
+
 fn sort_task_hits(values: &mut [TaskHit]) {
     values.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
 }
@@ -999,7 +1004,7 @@ fn score_task_shard_ranked(
     sort_task_hits(&mut ranked.code);
     sort_task_hits(&mut ranked.support);
     sort_task_hits(&mut ranked.tests);
-    ranked.code.truncate(14);
+    ranked.code.truncate(TASK_CODE_POOL);
     ranked.support.truncate(4);
     ranked.tests.truncate(18);
     ranked
@@ -1039,7 +1044,7 @@ fn ranked_task_hits(
     sort_task_hits(&mut code);
     sort_task_hits(&mut support);
     sort_task_hits(&mut tests);
-    code.truncate(14);
+    code.truncate(TASK_CODE_POOL);
     support.truncate(4);
     tests.truncate(18);
     (code, support, tests)
@@ -1049,6 +1054,26 @@ struct TaskRankedMatches {
     code_ids: Vec<u32>,
     path: TaskPathData,
     include_support: bool,
+}
+
+fn select_task_code_hits(index: &Index, hits: &[TaskHit], per_file_cap: usize) -> Vec<TaskHit> {
+    let mut selected = Vec::new();
+    let mut per_file: HashMap<u32, usize> = HashMap::new();
+    for hit in hits {
+        let Some(symbol) = index.symbol(hit.1) else {
+            continue;
+        };
+        let count = per_file.entry(symbol.file_id).or_insert(0);
+        if *count >= per_file_cap {
+            continue;
+        }
+        *count += 1;
+        selected.push(*hit);
+        if selected.len() >= TASK_DECLARATIONS {
+            break;
+        }
+    }
+    selected
 }
 
 fn add_task_symbol_hits(
@@ -1095,6 +1120,12 @@ fn add_task_matches_ranked(
 ) -> TaskRankedMatches {
     let path = task_path_data(index, terms);
     let (code, support, tests) = ranked_task_hits(index, terms, &path.bonuses);
+    let per_file_cap = if terms.len() >= TASK_DIVERSITY_TERM_THRESHOLD {
+        TASK_DECLARATIONS_PER_FILE
+    } else {
+        usize::MAX
+    };
+    let code = select_task_code_hits(index, &code, per_file_cap);
     let mut code_ids = Vec::new();
     add_task_symbol_hits(index, candidates, terms, &code, Some(&mut code_ids));
 

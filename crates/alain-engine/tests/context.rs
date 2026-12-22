@@ -747,3 +747,36 @@ fn task_only_pack_prefers_rare_title_terms_over_common_ones() {
         Some("src/b.ts")
     );
 }
+
+#[test]
+fn task_only_pack_keeps_declarations_from_other_files_beyond_a_noisy_file() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    let mut common = String::new();
+    for index in 0..20 {
+        common.push_str(&format!("export function commonHandler{index}() {{}}\n"));
+    }
+    write(root, "src/common.ts", &common);
+    write(
+        root,
+        "src/unique.ts",
+        "export function uniqueHandler() {}\n",
+    );
+    commit_all(root, "diversity fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "handler alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(paths.contains(&"src/unique.ts"), "{paths:?}");
+}
