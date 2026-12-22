@@ -188,6 +188,37 @@ def repo_from_instance(instance_id: str) -> str:
     return f"{owner}/{name}" if owner and name else ""
 
 
+def extract_archive(archive: Path, destination: Path) -> tuple[str, list[str]]:
+    """Extract a GitHub archive, skipping unsafe members.
+
+    A repository may contain an intentionally absolute symlink (Jekyll's test
+    fixture points at ``/etc/passwd``). Failing the whole snapshot would leave
+    the benchmark incomplete, and extracting the link would expose a path
+    outside the snapshot. ``data_filter`` rejects the latter; this helper turns
+    that rejection into a skipped member and keeps the rest of the archive.
+    """
+
+    with tarfile.open(archive, "r:gz") as tar:
+        members = tar.getmembers()
+        if not members:
+            raise ValueError("empty archive")
+        root_name = members[0].name.split("/", 1)[0]
+        skipped: list[str] = []
+
+        def safe_filter(member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo | None:
+            try:
+                return tarfile.data_filter(member, dest_path)
+            except tarfile.FilterError as exc:
+                skipped.append(f"{member.name}: {exc}")
+                return None
+
+        try:
+            tar.extractall(destination, filter=safe_filter)
+        except TypeError:  # Python < 3.12 does not accept the filter argument.
+            tar.extractall(destination)
+    return root_name, skipped
+
+
 def fetch_archive(
     instance_id: str,
     repo: str,
@@ -211,15 +242,12 @@ def fetch_archive(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             with archive.open("wb") as handle:
                 shutil.copyfileobj(response, handle)
-        with tarfile.open(archive, "r:gz") as tar:
-            members = tar.getmembers()
-            if not members:
-                return "empty archive"
-            root_name = members[0].name.split("/", 1)[0]
-            try:
-                tar.extractall(temp_root, filter="data")
-            except TypeError:  # Python < 3.12
-                tar.extractall(temp_root)
+        root_name, skipped = extract_archive(archive, temp_root)
+        if skipped:
+            print(
+                f"  warning {instance_id}: skipped {len(skipped)} unsafe archive member(s): "
+                + ", ".join(skipped[:2])
+            )
         extracted = temp_root / root_name
         if not extracted.is_dir():
             return f"archive has no root directory {root_name!r}"

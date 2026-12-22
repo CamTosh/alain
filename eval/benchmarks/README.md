@@ -156,6 +156,9 @@ The issue text is passed verbatim; this harness does not strip HTML comments or
 issue-template boilerplate. The snapshots are GitHub archives without `.git`;
 the runner adds an empty git repository in each snapshot so Alain can resolve a
 repository root, but no history is available and no history index is built.
+Archive extraction skips unsafe members such as an absolute symlink (Jekyll has
+one pointing at `/etc/passwd` in a test fixture) while keeping the rest of the
+snapshot, instead of failing the whole repository.
 
 Outputs under `--out`:
 

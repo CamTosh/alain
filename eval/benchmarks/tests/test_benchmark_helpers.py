@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import contextbench  # noqa: E402
+import prepare_swe_explore  # noqa: E402
 import swe_explore  # noqa: E402
 
 
@@ -49,6 +52,32 @@ class ContextBenchRowTests(unittest.TestCase):
         self.assertEqual(
             [row["instance_id"] for row in contextbench.select_rows(rows, [], 2)], ["a", "b"]
         )
+
+
+class PrepareSweExploreTests(unittest.TestCase):
+    def test_archive_extraction_skips_absolute_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "repo.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                content = b"safe\n"
+                info = tarfile.TarInfo("repo-abc/keep.txt")
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+                link = tarfile.TarInfo("repo-abc/passwd-link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "/etc/passwd"
+                tar.addfile(link)
+            destination = root / "out"
+            destination.mkdir()
+            root_name, skipped = prepare_swe_explore.extract_archive(
+                archive, destination
+            )
+            self.assertEqual(root_name, "repo-abc")
+            self.assertTrue((destination / "repo-abc/keep.txt").is_file())
+            self.assertFalse((destination / "repo-abc/passwd-link").exists())
+            self.assertFalse((destination / "repo-abc/passwd-link").is_symlink())
+            self.assertEqual(len(skipped), 1)
 
 
 class SweExploreHelperTests(unittest.TestCase):
