@@ -648,3 +648,35 @@ fn task_only_pack_weights_summary_terms_above_body_terms() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn task_only_pack_falls_back_to_docs_when_no_code_matches() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/app.ts",
+        "export function render() { return 1; }\n",
+    );
+    write(root, "README.md", "# Themes\n\nBuilt-in themes.\n");
+    commit_all(root, "fallback fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "inbuilt themes".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().any(|item| item.path == "README.md"),
+        "a context pack must not be empty when docs match: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}

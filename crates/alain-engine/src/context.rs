@@ -996,6 +996,7 @@ fn ranked_task_hits(
 struct TaskRankedMatches {
     code_ids: Vec<u32>,
     path: TaskPathData,
+    include_support: bool,
 }
 
 fn add_task_symbol_hits(
@@ -1045,6 +1046,11 @@ fn add_task_matches_ranked(
     let mut code_ids = Vec::new();
     add_task_symbol_hits(index, candidates, terms, &code, Some(&mut code_ids));
 
+    // If no code candidate can be found, fall back to documentation/config
+    // candidates instead of returning an empty pack. The support candidates
+    // stay lower priority than code whenever code matches do exist.
+    let has_code_path = path.hits.iter().any(|hit| hit.pool == TaskPool::Code);
+    let include_support = include_support || (code.is_empty() && !has_code_path);
     let mut selected = code.len();
     if include_support {
         add_task_symbol_hits(index, candidates, terms, &support, None);
@@ -1060,7 +1066,11 @@ fn add_task_matches_ranked(
             None,
         );
     }
-    TaskRankedMatches { code_ids, path }
+    TaskRankedMatches {
+        code_ids,
+        path,
+        include_support,
+    }
 }
 
 fn file_representative_symbol(index: &Index, file_id: u32) -> Option<&IndexedSymbol> {
@@ -1390,7 +1400,7 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
                 include_tests,
                 include_support,
             );
-            (ranked.code_ids, Some((ranked.path, include_support)))
+            (ranked.code_ids, Some((ranked.path, ranked.include_support)))
         }
     } else {
         let terms = task_terms(&cleaned_task);
