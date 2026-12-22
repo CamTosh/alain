@@ -11,7 +11,7 @@ jobs:
     name: fmt · clippy · test (Rust 1.87)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.87.0
@@ -25,7 +25,7 @@ jobs:
     name: micro benchmark
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.87.0
@@ -34,7 +34,7 @@ jobs:
         run: cargo build --release -p prost-cli
       - name: Benchmark the repository
         run: ./target/release/prost bench --repo . --iterations 10 --json > bench.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: prost-bench-${{ github.sha }}
           path: bench.json
