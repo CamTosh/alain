@@ -720,3 +720,30 @@ fn task_only_pack_prefers_title_paths_over_body_paths() {
         "title path should rank first: {paths:?}"
     );
 }
+
+#[test]
+fn task_only_pack_prefers_rare_title_terms_over_common_ones() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/a.ts",
+        "export function commonOne() {}\nexport function commonTwo() {}\nexport function commonThree() {}\nexport function commonFour() {}\n",
+    );
+    write(root, "src/b.ts", "export function rareHandler() {}\n");
+    commit_all(root, "rarity fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "common rare".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert_eq!(
+        response.items.first().map(|item| item.path.as_str()),
+        Some("src/b.ts")
+    );
+}

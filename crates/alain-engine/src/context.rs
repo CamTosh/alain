@@ -891,10 +891,33 @@ fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
     TaskPathData { bonuses, hits }
 }
 
+fn declaration_term_weights(index: &Index, terms: &[TaskTerm]) -> Vec<u32> {
+    let names: Vec<String> = index
+        .names
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    terms
+        .iter()
+        .map(|term| {
+            if term.weight <= 1 {
+                return term.weight;
+            }
+            let document_frequency = names
+                .iter()
+                .filter(|name| name.contains(term.text.as_str()))
+                .count();
+            let factor = if document_frequency <= 2 { 2 } else { 1 };
+            term.weight.saturating_mul(factor)
+        })
+        .collect()
+}
+
 fn score_task_symbol_ranked(
     index: &Index,
     symbol: &IndexedSymbol,
     terms: &[TaskTerm],
+    term_weights: &[u32],
     path_bonus: u32,
 ) -> Option<(u32, u32, u128, TaskPool)> {
     let mut score = 0u32;
@@ -912,7 +935,8 @@ fn score_task_symbol_ranked(
             0
         };
         if weight > 0 {
-            score = score.saturating_add(weight.saturating_mul(term.weight));
+            let term_weight = term_weights.get(term_index).copied().unwrap_or(term.weight);
+            score = score.saturating_add(weight.saturating_mul(term_weight));
             if term_index < 128 {
                 term_mask |= 1u128 << term_index;
             }
@@ -952,6 +976,7 @@ fn score_task_shard_ranked(
     index: &Index,
     shard: &[IndexedSymbol],
     terms: &[TaskTerm],
+    term_weights: &[u32],
     path_bonuses: &[u32],
 ) -> RankedTaskShard {
     let mut ranked = RankedTaskShard::default();
@@ -960,7 +985,8 @@ fn score_task_shard_ranked(
             .get(symbol.file_id as usize)
             .copied()
             .unwrap_or(0);
-        if let Some((score, id, mask, pool)) = score_task_symbol_ranked(index, symbol, terms, bonus)
+        if let Some((score, id, mask, pool)) =
+            score_task_symbol_ranked(index, symbol, terms, term_weights, bonus)
         {
             let hit = (score, id, mask);
             match pool {
@@ -984,19 +1010,21 @@ fn ranked_task_hits(
     terms: &[TaskTerm],
     path_bonuses: &[u32],
 ) -> (Vec<TaskHit>, Vec<TaskHit>, Vec<TaskHit>) {
+    let term_weights = declaration_term_weights(index, terms);
     const SHARD_SIZE: usize = 1_024;
     let use_parallel = index.symbols.len() >= SHARD_SIZE * 4;
     let shards: Vec<RankedTaskShard> = if use_parallel {
         index
             .symbols
             .par_chunks(SHARD_SIZE)
-            .map(|shard| score_task_shard_ranked(index, shard, terms, path_bonuses))
+            .map(|shard| score_task_shard_ranked(index, shard, terms, &term_weights, path_bonuses))
             .collect()
     } else {
         vec![score_task_shard_ranked(
             index,
             &index.symbols,
             terms,
+            &term_weights,
             path_bonuses,
         )]
     };
