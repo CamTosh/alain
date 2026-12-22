@@ -69,8 +69,9 @@ pub fn task_terms(text: &str) -> Vec<String> {
 }
 
 pub const TASK_TERM_LIMIT: usize = 128;
-pub const TASK_TITLE_WEIGHT: u32 = 2;
+pub const TASK_TITLE_WEIGHT: u32 = 3;
 pub const TASK_CODE_WEIGHT: u32 = 2;
+pub const TASK_FENCE_WEIGHT: u32 = 1;
 
 /// A task term with its relative importance. The first substantive line is
 /// the task summary; later lines are details and weigh less.
@@ -98,7 +99,7 @@ pub fn task_terms_weighted(text: &str) -> Vec<TaskTerm> {
                 fence = None;
                 continue;
             }
-            add_task_terms(&mut terms, line, TASK_CODE_WEIGHT);
+            add_task_terms(&mut terms, line, TASK_FENCE_WEIGHT);
             continue;
         }
         if line.trim().starts_with("```") || line.trim().starts_with("~~~") {
@@ -685,7 +686,7 @@ mod tests {
                 .iter()
                 .find(|term| term.text == expected)
                 .expect("fenced code term");
-            assert_eq!(found.weight, TASK_CODE_WEIGHT);
+            assert_eq!(found.weight, TASK_FENCE_WEIGHT);
         }
     }
 
