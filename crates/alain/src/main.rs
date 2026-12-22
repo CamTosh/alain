@@ -1023,7 +1023,7 @@ pub(crate) fn render_refs(response: &RefsResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "refs {} · {} definition(s) · {} site(s) ({} code, {} comment, {} string, {} doc){}",
+        "refs {} · {} definition(s) · {} reference(s) ({} code, {} comment, {} string, {} doc){}",
         response.symbol,
         response.definitions.len(),
         response.counts.total,

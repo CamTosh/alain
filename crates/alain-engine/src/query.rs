@@ -96,8 +96,9 @@ pub(crate) fn definition_view(index: &Index, symbol: &IndexedSymbol) -> Definiti
 
 struct RefData {
     counts: RefCounts,
+    all_sites: usize,
     sites: Vec<RefView>,
-    files: BTreeMap<u32, (usize, usize)>, // file id -> (code refs, total refs)
+    files: BTreeMap<u32, (usize, usize)>, // non-definition: file id -> (code refs, total refs)
 }
 
 fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> RefData {
@@ -107,6 +108,7 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
     };
     let mut files: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
     let mut sites = Vec::new();
+    let mut all_sites = 0usize;
     let unlimited = limit == 0;
     let mut seen = HashSet::new();
     let target_names: BTreeSet<&str> = resolved.iter().map(|symbol| symbol.name.as_str()).collect();
@@ -127,17 +129,27 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
             if !seen.insert(key) {
                 continue;
             }
-            counts.total += 1;
-            match site.kind {
-                RefKind::Code => counts.code += 1,
-                RefKind::Comment => counts.comment += 1,
-                RefKind::String => counts.string += 1,
-                RefKind::Doc => counts.doc += 1,
+            let is_definition = definition_keys.contains(&(
+                site.file_id,
+                site.line,
+                index.name(site.name_id).unwrap_or(""),
+            ));
+            all_sites += 1;
+            if !is_definition {
+                counts.total += 1;
+                match site.kind {
+                    RefKind::Code => counts.code += 1,
+                    RefKind::Comment => counts.comment += 1,
+                    RefKind::String => counts.string += 1,
+                    RefKind::Doc => counts.doc += 1,
+                }
             }
-            let entry = files.entry(site.file_id).or_insert((0, 0));
-            entry.1 += 1;
-            if site.kind == RefKind::Code {
-                entry.0 += 1;
+            if !is_definition {
+                let entry = files.entry(site.file_id).or_insert((0, 0));
+                entry.1 += 1;
+                if site.kind == RefKind::Code {
+                    entry.0 += 1;
+                }
             }
 
             if !unlimited && sites.len() >= limit {
@@ -146,11 +158,6 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
             let Some(file) = index.file(site.file_id) else {
                 continue;
             };
-            let is_definition = definition_keys.contains(&(
-                site.file_id,
-                site.line,
-                index.name(site.name_id).unwrap_or(""),
-            ));
             sites.push(RefView {
                 path: file.path.clone(),
                 line: site.line,
@@ -170,6 +177,7 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
     });
     RefData {
         counts,
+        all_sites,
         sites,
         files,
     }
@@ -178,7 +186,7 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
 pub fn refs(index: &Index, symbol: &str, limit: usize) -> Result<RefsResponse> {
     let resolved = definitions(index, symbol);
     let data = collect_refs(index, &resolved, limit);
-    let sites_truncated = data.sites.len() < data.counts.total;
+    let sites_truncated = data.sites.len() < data.all_sites;
     let evidence =
         EvidenceSummary::counts(resolved.len(), data.sites.len(), 0, index.skipped.len());
     Ok(RefsResponse {

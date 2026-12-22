@@ -63,10 +63,15 @@ A canary is a regression alarm for a reviewed pack, not a quality score.
 | Why-history with commits, authors and inferred PRs | implemented as `alain why` |
 | Confirmed / lexical / inferred / unknown evidence | implemented across responses |
 | PR descriptions and review conversations | implemented via `alain history index --fetch-prs` |
+| Adversarial evidence scenarios | 12 release gates in [adversarial.md](adversarial.md) |
 | Correctness benchmark over historical changes | next |
 | Agent-level token comparison | not a product claim |
 | Incremental watcher | `alain watch` reparses changed files and reloads the MCP index |
 
-The next evaluation work is a correctness benchmark, not another token-speed
-benchmark. Until that exists, the evidence is the local coverage and the
-reviewed tests; the agent-level claims remain open.
+The [adversarial scenarios](adversarial.md) are the evidence release gates:
+same-name collisions, lexical comments/strings, high-relevance lexical items,
+raw diffs, unparsed files, inferred PRs, missing history indexes, missing
+CODEOWNERS, paths without history, absent symbols and declarations with no known
+callers. The next evaluation work is a correctness benchmark over historical
+changes, not another token-speed benchmark. Until that exists, the evidence is
+the local coverage and the reviewed tests; the agent-level claims remain open.

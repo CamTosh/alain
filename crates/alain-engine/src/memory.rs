@@ -201,6 +201,12 @@ pub fn owners(root: &Path, path: &str) -> Result<OwnersResponse> {
             "No CODEOWNERS file found (checked .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, .gitlab/CODEOWNERS).".to_string(),
         );
     }
+    let no_authors = authors_total == 0 && !history_error;
+    if no_authors {
+        notes.push(
+            "No git commits touched this path; historical authorship is unknown.".to_string(),
+        );
+    }
     if history_error {
         notes.push("git history could not be read for this path; authorship is empty.".to_string());
     }
@@ -227,7 +233,9 @@ pub fn owners(root: &Path, path: &str) -> Result<OwnersResponse> {
         codeowners_matches.len() + authors.len(),
         0,
         0,
-        usize::from(codeowners_file.is_none()) + usize::from(history_error),
+        usize::from(codeowners_file.is_none())
+            + usize::from(history_error)
+            + usize::from(no_authors),
     );
     Ok(OwnersResponse {
         path,

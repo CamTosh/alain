@@ -14,6 +14,12 @@
   and conversation comments; history format is now 2 and requires a rebuild.
 - Added `files_degraded` and `files_skipped` to reference/impact coverage and
   evidence summaries.
+- Kept evidence and relevance independent: `score`/ranking never upgrades an
+  evidence label. Reference counts now exclude declaration occurrences, so an
+  unused declaration is not its own consumer.
+- Added 12 adversarial evidence gates in
+  [docs/adversarial.md](docs/adversarial.md), covering collisions, lexical
+  comment/string hits, inferred PRs, unknown coverage and absent ownership.
 
 ## v0.1.0 — 2026-12-22
 

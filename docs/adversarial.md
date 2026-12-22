@@ -1,0 +1,28 @@
+# Adversarial evidence scenarios
+
+These are release gates, not demos. Each scenario forces Alain to admit a
+limit: an unknown, a lexical name match, or an inferred link. Run them with:
+
+```bash
+cargo test -p alain-engine --test adversarial
+```
+
+| # | Scenario | What Alain must say | Test |
+|---|---|---|---|
+| 1 | Two modules declare `getUser` | Two confirmed definitions; every reference remains lexical; same-name sites are shared | `same_named_declarations_are_lexical_collisions_not_resolved_edges` |
+| 2 | A name appears only in a comment/string | The site is lexical and still classified comment/string | `comment_and_string_hits_remain_lexical` |
+| 3 | A high-scoring task match | The task match is inferred, even at a high relevance score | `high_relevance_task_matches_are_still_inferred` |
+| 4 | A raw unified diff overlaps a declaration | The item is lexical diff evidence, not a semantic change | `raw_diff_overlap_is_lexical_evidence` |
+| 5 | A changed file has no parser | The file is in `unparsed_changed_files`; evidence has unknown coverage | `an_unparsed_changed_file_is_explicit_unknown_coverage` |
+| 6 | A PR comes from a squash subject | The PR link is inferred; it is not GitHub confirmation | `a_pr_inferred_from_a_commit_subject_is_inferred` |
+| 7 | No history index exists | `history_index_used=false` and a rebuild instruction/note | `no_history_index_is_explicitly_reported` |
+| 8 | The history index is unreadable/old | It is not silently treated as current | `an_unreadable_history_index_is_not_silently_treated_as_current` |
+| 9 | No CODEOWNERS file | Ownership policy is unknown, not empty-but-confirmed | `missing_codeowners_is_unknown_ownership` |
+| 10 | A path has no git history | Historical authorship is unknown | `a_path_with_no_git_history_has_unknown_authorship` |
+| 11 | A symbol does not exist | No definitions, no fabricated references, an explicit error from `why` | `missing_symbol_does_not_fabricate_a_definition` |
+| 12 | A confirmed declaration has no callers | Confirmed definition, zero known code references, no consumers | `a_confirmed_definition_can_have_no_known_callers` |
+
+The table also encodes a product rule: relevance and evidence are independent.
+A lexical call site can be ranked first; an inferred task match can be highly
+relevant; a confirmed definition can have no known usage. The ranking score is
+never evidence, and evidence never changes because an item scores well.

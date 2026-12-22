@@ -62,6 +62,9 @@ resolved declaration.
 - Every response needs coverage; every context item needs reasons with evidence
   strengths.
 - Never label a lexical name match as confirmed resolution.
+- Keep evidence and relevance separate: `score` and ranking are relevance;
+  evidence strength is reliability. Do not use evidence as a ranking score or
+  ranking as evidence.
 - Parser/diff behaviour belongs to the cdiff crates (`sd-*` from crates.io). Do
   not silently fork parser semantics; change cdiff upstream and bump the
   dependency.

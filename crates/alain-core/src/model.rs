@@ -847,6 +847,7 @@ pub struct ContextItem {
     /// Parallel to `reasons`; the strength of each rationale.
     pub reason_evidence: Vec<EvidenceStrength>,
     /// Ranking score; higher is more relevant. Deterministic for a fixed index.
+    /// Relevance is independent of the evidence strengths.
     pub score: u32,
     /// Estimated tokens in `text`.
     pub tokens: usize,

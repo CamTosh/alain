@@ -105,6 +105,10 @@ resolution), `inferred` (heuristic such as a PR number from a commit subject) an
 an `evidence` summary and legend; fields and context reasons carry individual
 strengths. `unknown` is backed by the coverage ledger, not guessed.
 
+Evidence is not the ranking score. `score`, ordering and counts express
+relevance; evidence labels express how a relation is known. The two dimensions
+are never merged, so relevance can evolve without changing protocol reliability.
+
 ## Ranking and packing
 
 Given an index, task, optional revision and optional diff:

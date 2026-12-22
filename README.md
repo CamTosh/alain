@@ -62,8 +62,10 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the raw runs and caveats.
 Correctness first. The claim is not fewer tokens; it is better evidence. Every
 answer states its coverage and labels each relationship as **confirmed**,
 **lexical**, **inferred** or **unknown**. A lexical reference is not a type
-resolution. History is file/path-level, ownership is declared policy plus git
-history, and neither pretends to be complete.
+resolution. Relevance (the ranking score) and evidence (how a relation is known)
+are independent: a relevant call site can still be lexical, and a confirmed
+definition can have no known callers. History is file/path-level, ownership is
+declared policy plus git history, and neither pretends to be complete.
 
 ## Install
 
@@ -148,7 +150,8 @@ work on every data command.
 
 [Architecture](docs/architecture.md) · [History index](docs/history.md) ·
 [Protocol](docs/protocol.md) · [Evaluation](docs/evaluation.md) ·
-[Benchmarks](docs/benchmarks.md) · [Security](SECURITY.md)
+[Adversarial evidence](docs/adversarial.md) · [Benchmarks](docs/benchmarks.md) ·
+[Security](SECURITY.md)
 
 ## License
 

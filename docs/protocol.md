@@ -102,6 +102,18 @@ Per-item labels: `DefinitionView.evidence`,
 files where the response reports them. The four strength labels are additive to
 the v1 response fields; consumers should preserve them.
 
+Evidence and relevance are independent dimensions. `score`, rank order, limits
+and reference counts are relevance. Evidence strength is reliability. The engine
+never upgrades a lexical match because it scores well, and never ranks a
+confirmed declaration higher merely because it is confirmed. A lexical call site
+can be the most relevant item; a confirmed definition can have zero references or
+be omitted. Relevance should be tuned without changing what any evidence label
+means.
+
+Reference counts exclude declaration occurrences. `sites` still includes
+declaration sites with `is_definition: true`; `counts.definitions` is separate.
+This keeps a declaration from looking like a consumer of itself.
+
 ## Revision selectors
 
 All revision-bearing tools accept exactly one of these forms:
@@ -180,7 +192,8 @@ Inputs: `symbol` (required), `limit` (default 100, 0 = unlimited).
 Response: `definitions`, `counts` by kind plus definitions, `sites` (path, line,
 column, kind, is_definition, source text, evidence), `sites_truncated`,
 `evidence`, `coverage`. Definitions can be multiple; references are lexical and
-may merge same-named declarations.
+may merge same-named declarations. `counts` excludes declaration occurrences;
+`sites` still includes them with `is_definition: true`.
 
 ## `changed`
 
@@ -196,8 +209,9 @@ fewer files.
 Input: `symbol`. Returns definitions, `consumers` (non-test files with code refs,
 sorted by count), `tests` (test files referencing the name), counts,
 `no_references`, and an evidence summary. A test file's count includes
-comments/strings; consumer counts use code references only in this version. The
-relationship is lexical: a same-named declaration in another module can be
+comments/strings; consumer counts use non-definition code references only in
+this version. `no_references` means no non-definition code reference was found.
+The relationship is lexical: a same-named declaration in another module can be
 merged.
 
 ## `explain`
