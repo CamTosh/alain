@@ -1,6 +1,6 @@
 //! Lexical identifier scanner used to build the reference index.
 //!
-//! This is a port of the scanner in `cdiff-lang`'s `references` module,
+//! This is a port of the scanner in `sd-lang`'s `references` module,
 //! generalised to record every identifier that matches a declaration name in
 //! the repository instead of one requested symbol at a time. It separates code,
 //! comments and strings without a parser. It is intentionally lexical: a
@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use cdiff_core::model::Language;
 use prost_core::{RefKind, RefSite};
+use sd_core::model::Language;
 
 struct Syntax {
     line_comments: &'static [&'static str],

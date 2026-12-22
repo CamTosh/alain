@@ -122,64 +122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cdiff-core"
-version = "0.3.2"
-dependencies = [
- "blake3",
- "rayon",
- "serde",
- "serde_json",
- "similar",
-]
-
-[[package]]
-name = "cdiff-engine"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "cdiff-core",
- "cdiff-git",
- "cdiff-lang",
- "rayon",
- "serde_json",
-]
-
-[[package]]
-name = "cdiff-git"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "cdiff-core",
- "rayon",
-]
-
-[[package]]
-name = "cdiff-lang"
-version = "0.3.2"
-dependencies = [
- "blake3",
- "cdiff-core",
- "rayon",
- "serde_json",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-go",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-language",
- "tree-sitter-php",
- "tree-sitter-python",
- "tree-sitter-ruby",
- "tree-sitter-rust",
- "tree-sitter-swift",
- "tree-sitter-typescript",
- "tree-sitter-zig",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -446,13 +388,13 @@ dependencies = [
  "anyhow",
  "bincode",
  "blake3",
- "cdiff-core",
- "cdiff-engine",
- "cdiff-git",
- "cdiff-lang",
  "globset",
  "prost-core",
  "rayon",
+ "sd-core",
+ "sd-engine",
+ "sd-git",
+ "sd-lang",
  "serde",
  "serde_json",
  "tempfile",
@@ -541,6 +483,68 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sd-core"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c44053d0ed1c05012a179c00be1307d136dc52ba0bed29a660b270ad8c1cebf0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "similar",
+]
+
+[[package]]
+name = "sd-engine"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e999b828882fc26e97bcbc4574e9b041ce5210612d51dc03a3277e2193ab75"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "sd-core",
+ "sd-git",
+ "sd-lang",
+]
+
+[[package]]
+name = "sd-git"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54733082292ae1b4362af0b302501e193fc2f8ecb8aa6f94fb48df1015b621fc"
+dependencies = [
+ "anyhow",
+ "sd-core",
+]
+
+[[package]]
+name = "sd-lang"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baf0e629cc4bc225bdf14a198dea6ba04277f209a054f6de3be1b573643e2bf8"
+dependencies = [
+ "blake3",
+ "rayon",
+ "sd-core",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-language",
+ "tree-sitter-php",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-swift",
+ "tree-sitter-typescript",
+ "tree-sitter-zig",
+]
 
 [[package]]
 name = "serde"

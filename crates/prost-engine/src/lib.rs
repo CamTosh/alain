@@ -1,7 +1,7 @@
 //! Prost's engine: index, git-aware queries and context packing.
 //!
 //! The engine is local-only. It shells out to git for repository plumbing and
-//! uses the vendored cdiff adapters for semantic parsing and semantic diffs.
+//! uses the upstream cdiff crates from crates.io for semantic parsing and semantic diffs.
 //! It does not call a network, an LLM or an embedding service.
 
 mod config;

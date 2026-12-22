@@ -23,11 +23,11 @@ generator. This page records the v0.1 baseline.
 
 | Measurement | Result |
 |---|---:|
-| Cold index build (no cache write) | 1,260 ms |
+| Cold index build (no cache write) | 1,191 ms |
 | Search, exact name | 0.001 ms p50 |
-| Refs | 0.136 ms p50 |
+| Refs | 0.152 ms p50 |
 | Context, task-only | 1.25 ms p50 |
-| Context, task-only | 3.08 ms p95 |
+| Context, task-only | 1.31 ms p95 |
 
 The engine targets were index 1M LOC < 10 s, search < 1 ms, refs < 5 ms and
 context < 10 ms. The task-only micro numbers meet them on this corpus. A
@@ -42,11 +42,11 @@ timed context samples.
 
 | Threads | Cold index | Context p50 |
 |---:|---:|---:|
-| 1 | 7,897 ms | 8.06 ms |
-| 2 | 4,557 ms | 4.04 ms |
-| 4 | 2,414 ms | 2.27 ms |
-| 8 | 1,521 ms | 1.28 ms |
-| 10 | 1,225 ms | 1.33 ms |
+| 1 | 7,749 ms | 7.99 ms |
+| 2 | 4,239 ms | 4.17 ms |
+| 4 | 2,358 ms | 2.16 ms |
+| 8 | 1,188 ms | 1.29 ms |
+| 10 | 1,166 ms | 1.22 ms |
 
 Indexing is file-sharded: each worker reads and parses a file, then a second
 parallel pass scans identifiers against the global name table. Context task
@@ -55,14 +55,14 @@ merge is deterministic. Above ten threads the machine has no more cores to give.
 
 ## Prost repository
 
-At v0.1 (207 files, 3,623 declarations, 51,379 references):
+At v0.1 (50 files, 1,148 declarations, 14,822 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 106 ms |
+| Cold index | 43 ms |
 | Search, exact name | 0.014 ms p50 |
-| Refs | 0.957 ms p50 |
-| Context, task-only | 1.14 ms p50 |
+| Refs | 0.819 ms p50 |
+| Context, task-only | 0.62 ms p50 |
 
 ## Reproduce
 

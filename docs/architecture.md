@@ -1,14 +1,14 @@
 # Architecture
 
-Prost is three crates and a vendored semantic layer. The boundaries are
-deliberate: the core has no I/O, the engine has no UI, the binary has no
-ranking logic.
+Prost is three workspace crates plus four cdiff crates from crates.io. The
+boundaries are deliberate: the core has no I/O, the engine has no UI, the binary
+has no ranking logic.
 
 ```text
 crates/prost-core     model, protocol types, token estimation, pure helpers
 crates/prost-engine   git, index, parsing, ranking, coverage, cdiff bridge
 crates/prost-cli      CLI, human rendering, MCP stdio server
-vendor/cdiff-*        cdiff semantic parser/diff crates (MIT, upstream e369578)
+sd-core/sd-lang/sd-git/sd-engine  cdiff semantic crates from crates.io (MIT)
 ```
 
 ## Index

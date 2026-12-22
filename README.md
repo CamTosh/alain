@@ -402,8 +402,8 @@ cdiff.
 
 | Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
-| 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,260 ms** | **0.001 ms** | **0.136 ms** | **1.25 ms** |
-| Prost's own repo at v0.1 (207 files · 3,623 symbols · 51,379 refs) | **106 ms** | **0.014 ms** | **0.957 ms** | **1.14 ms** |
+| 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,191 ms** | **0.001 ms** | **0.152 ms** | **1.25 ms** |
+| Prost's own repo at v0.1 (50 files · 1,148 symbols · 14,822 refs) | **43 ms** | **0.005 ms** | **0.819 ms** | **0.62 ms** |
 
 The cold index measurement includes parallel parsing, declaration extraction and
 the global identifier scan; `prost index` adds the cache write on top of that.
@@ -415,8 +415,8 @@ The agent-level benchmark is deliberately **not claimed** until it is built and
 measured.
 
 Task matching and history search are sharded internally (fixed-size shards with
-deterministic top-K merges). On the 1M-line corpus, `--threads 1` takes ~7.9 s
-to index and `--threads 10` takes ~1.23 s; the scaling table is in
+deterministic top-K merges). On the 1M-line corpus, `--threads 1` takes ~7.7 s
+to index and `--threads 10` takes ~1.17 s; the scaling table is in
 [docs/benchmarks.md](docs/benchmarks.md).
 
 A real 615-file project: current-tree index in 244 ms (580 parsed files, 138,725
@@ -464,8 +464,8 @@ worktree / git refs
 - **Cross-language**: reuses cdiff's tree-sitter adapters for TypeScript,
   JavaScript, TSX, Python, Go, Rust, PHP, C, C++, Zig, Java, C#, Swift, Ruby,
   Bash plus JSON, YAML, TOML, SQL, Markdown and Prisma documents.
-- **Reuses cdiff** at commit `e369578` (MIT). Four crates are vendored under
-  `vendor/` with package names changed; see [vendor/README.md](vendor/README.md).
+- **Uses cdiff** from crates.io: `sd-core`, `sd-lang`, `sd-git` and `sd-engine`
+  0.3.2 (MIT). See [LICENSES/cdiff.txt](LICENSES/cdiff.txt).
 - **Protocol**: `prost.context/1` packages. The reference transport is MCP
   stdio (`2024-11-05`); CLI `--format json` or `--format toon` emits the same structures. A separate
   JSON-RPC/HTTP binding is future work.
@@ -557,6 +557,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and
 
 ## License
 
-MIT. The vendored cdiff crates are MIT, copyright CamTosh; their license is
-preserved at [vendor/LICENSE.cdiff](vendor/LICENSE.cdiff). The full license is
-[LICENSE](LICENSE).
+MIT. The cdiff crates are MIT, copyright CamTosh; their notice is preserved at
+[LICENSES/cdiff.txt](LICENSES/cdiff.txt). The full license is [LICENSE](LICENSE).

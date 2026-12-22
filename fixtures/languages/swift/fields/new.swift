@@ -1,1 +1,0 @@
-class User { var key: Int = 0 }

@@ -1,8 +1,0 @@
-{
-  "name": "api",
-  "version": 1,
-  "limits": {
-    "cpu": 1,
-    "memory": "512Mi"
-  }
-}

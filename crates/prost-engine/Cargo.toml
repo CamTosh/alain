@@ -12,10 +12,10 @@ description = "Local index, git revision resolution and context packing for Pros
 anyhow.workspace = true
 bincode.workspace = true
 blake3.workspace = true
-cdiff-core = { version = "0.3.2", path = "../../vendor/cdiff-core" }
-cdiff-engine = { version = "0.3.2", path = "../../vendor/cdiff-engine" }
-cdiff-git = { version = "0.3.2", path = "../../vendor/cdiff-git" }
-cdiff-lang = { version = "0.3.2", path = "../../vendor/cdiff-lang" }
+sd-core = "0.3.2"
+sd-engine = "0.3.2"
+sd-git = "0.3.2"
+sd-lang = "0.3.2"
 globset.workspace = true
 prost-core = { path = "../prost-core" }
 rayon.workspace = true

@@ -1,1 +1,0 @@
-pub const User = struct { id: i32 };

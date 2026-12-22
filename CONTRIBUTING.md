@@ -10,9 +10,9 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-The minimum supported Rust version is 1.87. The repository vendors four cdiff
-crates (MIT) and the language fixtures used by their tests; see
-[vendor/README.md](vendor/README.md).
+The minimum supported Rust version is 1.87. Semantic parsing and diffing use the
+cdiff crates from crates.io (`sd-core`, `sd-lang`, `sd-git`, `sd-engine`, MIT);
+see [LICENSES/cdiff.txt](LICENSES/cdiff.txt).
 
 ## Checks
 
@@ -41,18 +41,17 @@ cargo run --release -p prost-cli -- bench --repo . --iterations 30 --json
 - Token budgets are estimated, never silently exceeded; omitted items are
   reported.
 - Reference semantics are lexical. Do not describe them as type-aware.
-- Parser and semantic-diff changes belong upstream in cdiff, then are re-vendored.
-  New languages arrive through cdiff adapters and fixtures.
+- Parser and semantic-diff changes belong upstream in cdiff; bump the crates.io
+  dependency after the upstream release. Do not fork parser semantics here.
 - Add tests for new ranking behaviour, revision resolution and coverage. Tests
   use temporary git repositories and must not require network access.
 
 ## Adding a language
 
-1. Add or update the adapter in cdiff (upstream).
-2. Re-vendor `cdiff-core`/`cdiff-lang` into `vendor/` and record the commit.
-3. Add fixtures under `fixtures/languages` and update `manifest.json`.
-4. Update the capability matrix/docs in cdiff and Prost if the disclosure changed.
-5. Run the full workspace tests and a cold-index benchmark.
+1. Add or update the adapter in cdiff upstream and publish a cdiff release.
+2. Bump the `sd-core`/`sd-lang` dependency versions in Prost.
+3. Update the capability matrix/docs in cdiff and Prost if the disclosure changed.
+4. Run the full workspace tests and a cold-index benchmark.
 
 ## Benchmarks and claims
 

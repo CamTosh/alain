@@ -1,7 +1,0 @@
-service:
-  name: api
-  replicas: 2
-  image: api:v1
-  limits:
-    cpu: 1
-    memory: 512Mi

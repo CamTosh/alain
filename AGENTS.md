@@ -50,8 +50,9 @@ test, task match or diff hunk.
 - No network, LLM or embedding calls on the default engine path; the explicit
   `--fetch-prs` history path is the only network exception.
 - Every response needs coverage; every context item needs reasons.
-- Parser/diff behaviour belongs to the vendored cdiff crates. Do not silently
-  fork parser semantics; change upstream or add an adapter with fixtures.
+- Parser/diff behaviour belongs to the cdiff crates (`sd-*` from crates.io). Do
+  not silently fork parser semantics; change cdiff upstream and bump the
+  dependency.
 - Full-index runs live in `bench/`; agent-level claims require an actual
   measured harness.
 - Ranking changes must update or justify the reviewed canary pack in

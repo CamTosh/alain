@@ -9,17 +9,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use cdiff_core::schema::{
-    Detail, DiffRequest, DiffResponse, FileChangeType, ImpactMode, Options, RequestSource,
-};
-use cdiff_engine::Engine;
-use cdiff_git::GitRepo;
 use prost_core::{
     estimate_tokens, task_terms, ChangedFileSummary, ChangedSummary, ChangedSymbolSummary,
     ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
     FileRole, Index, IndexedSymbol, OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
 };
 use rayon::prelude::*;
+use sd_core::schema::{
+    Detail, DiffRequest, DiffResponse, FileChangeType, ImpactMode, Options, RequestSource,
+};
+use sd_engine::Engine;
+use sd_git::GitRepo;
 
 use crate::git;
 use crate::query::{self, coverage_notes};
@@ -57,7 +57,7 @@ fn file_change_str(kind: FileChangeType) -> &'static str {
     }
 }
 
-fn cdiff_options() -> Options {
+fn semantic_options() -> Options {
     Options {
         detail: Detail::Full,
         snippets: false,
@@ -80,7 +80,7 @@ fn execute_cdiff(root: &Path, resolved: &ResolvedRevision) -> Result<DiffRespons
             merge_base: resolved.merge_base,
             paths: Vec::new(),
         },
-        options: cdiff_options(),
+        options: semantic_options(),
     };
     Engine::execute(request).map_err(|error| anyhow::anyhow!("cdiff failed: {error}"))
 }

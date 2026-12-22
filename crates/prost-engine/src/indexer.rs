@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use cdiff_core::model::{Language, ParseQuality, Symbol};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use prost_core::{
     FileRole, Index, IndexedFile, IndexedSymbol, ParseState, RefSite, SkipKind, SkippedFile,
 };
 use rayon::prelude::*;
+use sd_core::model::{Language, ParseQuality, Symbol};
 
 use crate::config::{Config, INDEX_DIR, INDEX_FILE};
 use crate::git;
@@ -131,7 +131,7 @@ fn process_file(
         }
     };
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    let unit = cdiff_lang::parse(language, normalized, &source);
+    let unit = sd_lang::parse(language, normalized, &source);
     let parse = if unit.parse_quality == ParseQuality::Degraded {
         ParseState::Degraded
     } else {

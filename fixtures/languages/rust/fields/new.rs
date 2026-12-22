@@ -1,1 +1,0 @@
-pub struct User { key: u32 }

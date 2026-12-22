@@ -2,6 +2,9 @@
 
 ## v0.1.0 — 2026-12-22
 
+- Removed the in-tree `vendor/` tree; semantic parsing and diffing now use the
+  published cdiff crates (`sd-core`, `sd-lang`, `sd-git`, `sd-engine` 0.3.2)
+  from crates.io.
 - Renamed the project and command to **Prost** (previously the Ocell working
   name). Crates are `prost-core`, `prost-engine` and `prost-cli`; the binary is
   `prost`; on-disk paths are `.prost.toml` and `.prost/`; the protocol string is
@@ -63,12 +66,12 @@
   time (3.04 s process wall); history remains git/network-bound and is not
   CPU-saturating.
 
-## v0.1.0 — 2026-12-21
+### Initial working series
 
 Initial working repository under the Ocell working title.
 
-- Re-vendored cdiff (`e369578`) core/language/git/engine crates; 21 supported
-  languages/formats via tree-sitter adapters and document extractors.
+- Added 21 supported languages/formats via the cdiff (`sd-*`) tree-sitter
+  adapters and document extractors.
 - Local index: files, declarations, imports, global identifier references with
   code/comment/string/doc classification, skip and parse coverage.
 - CLI: `init`, `index`, `search`, `refs`, `context`, `changed`, `impact`,
