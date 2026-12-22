@@ -71,7 +71,10 @@ The pinned `tree-sitter-language-pack` is the version whose `get_parser` API
 matches ContextBench's fallback. Newer 2.x releases removed that entry point.
 On Python below 3.12 the upstream `tree-sitter-languages` requirements may be
 used instead; check ContextBench's `requirements.txt` for the version you
-check out.
+check out. The adapter aliases ContextBench's `c_sharp` language name to the
+language pack's `csharp`; without that alias, tasks whose gold or predicted
+context touches a C# file fail symbol extraction even though the prediction is
+valid.
 
 ### Run
 

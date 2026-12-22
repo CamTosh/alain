@@ -178,6 +178,41 @@ def ensure_contextbench(root: Path | None) -> None:
             "pass --contextbench /path/to/ContextBench.\n"
             f"Import error: {exc}"
         ) from exc
+    install_language_compat()
+
+
+def install_language_compat() -> None:
+    """Alias ContextBench's ``c_sharp`` name to the language pack's ``csharp``.
+
+    ContextBench maps ``.cs`` files to ``c_sharp``. The Python 3.12+ fallback,
+    ``tree-sitter-language-pack``, exposes the parser as ``csharp``. Without the
+    alias, every task whose gold context touches a C# file fails scoring even
+    though the prediction itself is valid.
+    """
+
+    try:
+        from contextbench.extractors import treesitter
+    except ImportError:
+        return
+    if getattr(treesitter, "_alain_csharp_alias", False):
+        return
+    original_get_parser = getattr(treesitter, "_get_parser", None)
+    if original_get_parser is None:
+        return
+
+    def get_parser_with_alias(language: str):
+        try:
+            return original_get_parser(language)
+        except Exception:
+            if language == "c_sharp":
+                return original_get_parser("csharp")
+            raise
+
+    treesitter._get_parser = get_parser_with_alias
+    parsers = getattr(treesitter, "_PARSERS", None)
+    if isinstance(parsers, dict):
+        parsers.clear()
+    treesitter._alain_csharp_alias = True
 
 
 def contextbench_revision(root: Path | None) -> str | None:
