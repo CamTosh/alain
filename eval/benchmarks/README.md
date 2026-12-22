@@ -5,6 +5,10 @@ surface. They measure one thing: given an issue and a repository snapshot, are
 the regions Alain ranks the ones a human or a successful repair trajectory
 actually needed?
 
+This directory is the **external reference** set. The native Alain Retrieval
+Benchmark lives in [../retrieval/README.md](../retrieval/README.md); do not use
+these reference scores as the product's primary retrieval result.
+
 That is narrower than an agent benchmark. The harnesses:
 
 - make one `alain context` call per issue with `--no-diff`;
