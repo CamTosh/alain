@@ -29,6 +29,21 @@ fn write(root: &Path, path: &str, source: &str) {
     fs::write(full, source).unwrap();
 }
 
+fn init_empty_repo() -> TempDir {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "alain@example.test"]);
+    git(root, &["config", "user.name", "Alain Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    temp
+}
+
+fn commit_all(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
 fn init_repo() -> TempDir {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
@@ -431,5 +446,163 @@ fn sharded_task_matching_is_deterministic_for_large_indexes() {
     assert_eq!(
         serde_json::to_string(&first).unwrap(),
         serde_json::to_string(&second).unwrap()
+    );
+}
+
+#[test]
+fn task_only_pack_keeps_locale_and_changelog_noise_out_of_code_ranking() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/command_palette.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    write(
+        root,
+        "locales/en.json",
+        "{\n  \"commandPalette\": {\n    \"recents\": \"Recent commands\"\n  }\n}\n",
+    );
+    write(
+        root,
+        "CHANGELOG.md",
+        "# Command palette\n\n- show recently used commands\n",
+    );
+    write(root, "docs/guide.md", "# Recents\n");
+    commit_all(root, "ranking fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    assert!(
+        index
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_lower.contains("recents")),
+        "the locale fixture must index the noisy key"
+    );
+
+    let request = ContextRequest {
+        task: "command palette recents".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(
+        paths.contains(&"src/command_palette.ts"),
+        "the source path should be found through the file stem: {paths:?}"
+    );
+    assert!(
+        paths.iter().all(|path| !path.starts_with("locales/")
+            && !path.starts_with("docs/")
+            && !path.ends_with("CHANGELOG.md")),
+        "config and docs noise leaked into the code pack: {paths:?}"
+    );
+    let source = response
+        .items
+        .iter()
+        .find(|item| item.path == "src/command_palette.ts")
+        .unwrap();
+    assert!(
+        source
+            .reasons
+            .iter()
+            .any(|reason| reason.starts_with("matches task file name:")),
+        "{:?}",
+        source.reasons
+    );
+}
+
+#[test]
+fn task_only_pack_matches_a_file_stem_without_a_declaration_match() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/viewport.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    commit_all(root, "stem fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "viewport".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response
+            .items
+            .iter()
+            .any(|item| item.path == "src/viewport.ts"),
+        "{:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_includes_readme_when_the_task_targets_it() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/app.ts",
+        "export function render() { return 1; }\n",
+    );
+    write(root, "README.md", "# Installation\n\nRun the app.\n");
+    commit_all(root, "docs fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "update README installation".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().any(|item| item.path == "README.md"),
+        "a docs-targeted task should still retrieve docs: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_keeps_docs_out_when_the_task_does_not_target_them() {
+    let temp = init_repo();
+    let root = temp.path();
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "retry payment".into(),
+        include_tests: false,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().all(|item| item.path != "README.md"),
+        "the docs fixture should not outrank source for a code task: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
     );
 }

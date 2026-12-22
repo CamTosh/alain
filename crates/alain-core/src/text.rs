@@ -57,11 +57,84 @@ pub fn split_terms(text: &str) -> Vec<String> {
 /// Terms suitable for a task description. Common task words ("fix", "add",
 /// "please") are dropped so a request such as "fix retry billing" ranks
 /// `retry` and `billing` symbols instead of every `fix` helper in the repo.
+///
+/// URLs and media tags are removed before splitting: issue bodies often include
+/// screenshots and links whose host/path tokens would otherwise compete with
+/// code identifiers. Ordinary HTML-like code such as `<textarea>` is kept.
 pub fn task_terms(text: &str) -> Vec<String> {
-    split_terms(text)
+    split_terms(&task_text(text))
         .into_iter()
         .filter(|term| term.len() >= 2 && !TASK_STOPWORDS.contains(&term.as_str()))
         .collect()
+}
+
+/// Strip URL and media noise from a task while preserving technical text.
+pub fn task_text(text: &str) -> String {
+    strip_urls(&strip_media_tags(text))
+}
+
+fn strip_media_tags(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            let rest = &lower[index..];
+            let media = (rest.starts_with("<img") && tag_boundary(rest.as_bytes().get(4).copied()))
+                || (rest.starts_with("<video") && tag_boundary(rest.as_bytes().get(6).copied()))
+                || (rest.starts_with("<audio") && tag_boundary(rest.as_bytes().get(6).copied()));
+            if media {
+                if let Some(end) = lower[index..].find('>') {
+                    index += end + 1;
+                    out.push(' ');
+                    continue;
+                }
+            }
+        }
+        let ch = text[index..].chars().next().expect("valid char boundary");
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
+}
+
+fn tag_boundary(next: Option<u8>) -> bool {
+    matches!(
+        next,
+        None | Some(b' ') | Some(b'\n') | Some(b'\r') | Some(b'\t') | Some(b'>') | Some(b'/')
+    )
+}
+
+fn strip_urls(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let http = lower[start..].find("http://").map(|pos| start + pos);
+        let https = lower[start..].find("https://").map(|pos| start + pos);
+        let Some(position) = http.into_iter().chain(https).min() else {
+            out.push_str(&text[start..]);
+            break;
+        };
+        out.push_str(&text[start..position]);
+        let mut end = position
+            + if lower[position..].starts_with("https://") {
+                8
+            } else {
+                7
+            };
+        while end < bytes.len() {
+            let ch = text[end..].chars().next().expect("valid char boundary");
+            if ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'') {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        start = end;
+    }
+    out
 }
 
 /// Search terms preserve the caller's words; only duplicates are removed.
@@ -256,6 +329,18 @@ mod tests {
     fn task_terms_drop_task_boilerplate() {
         assert_eq!(task_terms("fix retry billing"), vec!["retry", "billing"]);
         assert_eq!(task_terms("Please update the README"), vec!["readme"]);
+    }
+
+    #[test]
+    fn task_terms_drop_urls_and_media_tags() {
+        let terms = task_terms(
+            "Fix <textarea> wrapping, see https://github.com/org/repo/pull/1 \
+             and <img src=\"shot.png\" alt=\"preview\">",
+        );
+        assert!(terms.contains(&"textarea".to_string()));
+        assert!(!terms.contains(&"github".to_string()));
+        assert!(!terms.contains(&"https".to_string()));
+        assert!(!terms.contains(&"preview".to_string()));
     }
 
     #[test]
