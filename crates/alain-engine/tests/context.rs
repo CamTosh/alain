@@ -29,6 +29,21 @@ fn write(root: &Path, path: &str, source: &str) {
     fs::write(full, source).unwrap();
 }
 
+fn init_empty_repo() -> TempDir {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "alain@example.test"]);
+    git(root, &["config", "user.name", "Alain Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    temp
+}
+
+fn commit_all(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
 fn init_repo() -> TempDir {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
@@ -432,4 +447,336 @@ fn sharded_task_matching_is_deterministic_for_large_indexes() {
         serde_json::to_string(&first).unwrap(),
         serde_json::to_string(&second).unwrap()
     );
+}
+
+#[test]
+fn task_only_pack_keeps_locale_and_changelog_noise_out_of_code_ranking() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/command_palette.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    write(
+        root,
+        "locales/en.json",
+        "{\n  \"commandPalette\": {\n    \"recents\": \"Recent commands\"\n  }\n}\n",
+    );
+    write(
+        root,
+        "CHANGELOG.md",
+        "# Command palette\n\n- show recently used commands\n",
+    );
+    write(root, "docs/guide.md", "# Recents\n");
+    commit_all(root, "ranking fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    assert!(
+        index
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_lower.contains("recents")),
+        "the locale fixture must index the noisy key"
+    );
+
+    let request = ContextRequest {
+        task: "command palette recents".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(
+        paths.contains(&"src/command_palette.ts"),
+        "the source path should be found through the file stem: {paths:?}"
+    );
+    assert!(
+        paths.iter().all(|path| !path.starts_with("locales/")
+            && !path.starts_with("docs/")
+            && !path.ends_with("CHANGELOG.md")),
+        "config and docs noise leaked into the code pack: {paths:?}"
+    );
+    let source = response
+        .items
+        .iter()
+        .find(|item| item.path == "src/command_palette.ts")
+        .unwrap();
+    assert!(
+        source
+            .reasons
+            .iter()
+            .any(|reason| reason.starts_with("matches task file name:")),
+        "{:?}",
+        source.reasons
+    );
+}
+
+#[test]
+fn task_only_pack_matches_a_file_stem_without_a_declaration_match() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/viewport.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    commit_all(root, "stem fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "viewport".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response
+            .items
+            .iter()
+            .any(|item| item.path == "src/viewport.ts"),
+        "{:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_includes_readme_when_the_task_targets_it() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/app.ts",
+        "export function render() { return 1; }\n",
+    );
+    write(root, "README.md", "# Installation\n\nRun the app.\n");
+    commit_all(root, "docs fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "update README installation".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().any(|item| item.path == "README.md"),
+        "a docs-targeted task should still retrieve docs: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_keeps_docs_out_when_the_task_does_not_target_them() {
+    let temp = init_repo();
+    let root = temp.path();
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "retry payment".into(),
+        include_tests: false,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().all(|item| item.path != "README.md"),
+        "the docs fixture should not outrank source for a code task: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_weights_summary_terms_above_body_terms() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/zeta.ts",
+        "export function paletteHandler() { return 1; }\n",
+    );
+    write(
+        root,
+        "src/alpha.ts",
+        "export function detailsHandler() { return 1; }\n",
+    );
+    commit_all(root, "title weight fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "palette\n\ndetails".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let first = response
+        .items
+        .iter()
+        .find(|item| item.symbol.is_some())
+        .expect("symbol item");
+    assert_eq!(
+        first.path,
+        "src/zeta.ts",
+        "the summary term should outrank the body term: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_falls_back_to_docs_when_no_code_matches() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/app.ts",
+        "export function render() { return 1; }\n",
+    );
+    write(root, "README.md", "# Themes\n\nBuilt-in themes.\n");
+    commit_all(root, "fallback fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "inbuilt themes".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(
+        response.items.iter().any(|item| item.path == "README.md"),
+        "a context pack must not be empty when docs match: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn task_only_pack_prefers_title_paths_over_body_paths() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/widget.ts",
+        "export function alpha() { return 1; }\n",
+    );
+    write(
+        root,
+        "src/panel.ts",
+        "export function beta() { return 1; }\n",
+    );
+    commit_all(root, "path weight fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "widget\n\npanel".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(
+        paths.contains(&"src/widget.ts") && paths.contains(&"src/panel.ts"),
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths[0], "src/widget.ts",
+        "title path should rank first: {paths:?}"
+    );
+}
+
+#[test]
+fn task_only_pack_prefers_rare_title_terms_over_common_ones() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/a.ts",
+        "export function commonOne() {}\nexport function commonTwo() {}\nexport function commonThree() {}\nexport function commonFour() {}\n",
+    );
+    write(root, "src/b.ts", "export function rareHandler() {}\n");
+    commit_all(root, "rarity fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "common rare".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert_eq!(
+        response.items.first().map(|item| item.path.as_str()),
+        Some("src/b.ts")
+    );
+}
+
+#[test]
+fn task_only_pack_keeps_declarations_from_other_files_beyond_a_noisy_file() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    let mut common = String::new();
+    for index in 0..20 {
+        common.push_str(&format!("export function commonHandler{index}() {{}}\n"));
+    }
+    write(root, "src/common.ts", &common);
+    write(
+        root,
+        "src/unique.ts",
+        "export function uniqueHandler() {}\n",
+    );
+    commit_all(root, "diversity fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "handler alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let paths: Vec<&str> = response
+        .items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect();
+    assert!(paths.contains(&"src/unique.ts"), "{paths:?}");
 }

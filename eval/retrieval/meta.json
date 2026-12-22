@@ -1,0 +1,61 @@
+{
+  "name": "excalidraw_pilot",
+  "description": "Native Alain retrieval pilot: 13 Excalidraw PRs, one code-context task and one history task per PR.",
+  "repo": "excalidraw/excalidraw",
+  "repo_url": "https://github.com/excalidraw/excalidraw.git",
+  "revision": "ef83808fcbf0824361c656df229b41ba2d5bb9a4",
+  "revision_date": "2026-12-22T13:09:16Z",
+  "created_at": "2026-12-22T15:00:23.094517+00:00",
+  "task_file": "tasks/excalidraw_pilot.jsonl",
+  "task_count": 26,
+  "kind_counts": {
+    "code_context": 13,
+    "history_search": 13
+  },
+  "selection": {
+    "issue_numbers": [
+      9664,
+      10033,
+      10189,
+      10931,
+      10948,
+      11439,
+      11497,
+      11591,
+      11759,
+      11800,
+      11809,
+      11817,
+      12176
+    ],
+    "pr_numbers": [
+      10034,
+      10962,
+      11441,
+      11458,
+      11556,
+      11637,
+      11789,
+      11803,
+      11814,
+      11862,
+      12175,
+      12177,
+      12882
+    ],
+    "criteria": [
+      "merged PR linked to exactly one merged PR for the issue",
+      "issue body at least 200 characters",
+      "no gold source file path or basename in the issue text or title",
+      "PR changes 1-8 source files that exist at the pinned revision",
+      "task is not a typo/docs/localization-only chore",
+      "one code task and one history task per PR"
+    ],
+    "notes": [
+      "Gold files are PR changed TypeScript/JavaScript source files, not a read trajectory.",
+      "Tests, snapshots, styles and other non-code files are not scored.",
+      "History gold is the merged PR, its merge commit and its author; PR body is stored as rationale.",
+      "All tasks are evaluated at one pinned revision; per-PR base snapshots are not used in this pilot."
+    ]
+  }
+}

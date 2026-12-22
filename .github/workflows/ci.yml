@@ -21,6 +21,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  harness:
+    name: benchmark harness tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run benchmark harness unit tests
+        run: |
+          python3 -m unittest discover -s eval/benchmarks/tests -v
+          python3 -m unittest discover -s eval/retrieval/tests -v
+
   bench:
     name: micro benchmark
     runs-on: ubuntu-latest

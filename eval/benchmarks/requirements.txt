@@ -1,0 +1,12 @@
+# Optional harness dependencies. The Alain engine itself remains a Rust binary
+# with no Python or model dependency.
+#
+# ContextBench: pyarrow reads gold parquet; tree-sitter-language-pack powers
+# its definition/symbol metrics. 0.7.2 still exposes the get_parser entry point
+# ContextBench imports.
+pyarrow
+tree-sitter-language-pack==0.7.2
+
+# SWE-Explore preparation: resolve issue text and base commits from the
+# upstream SWE-bench datasets. The evaluator itself only uses the stdlib.
+datasets>=3.2.0

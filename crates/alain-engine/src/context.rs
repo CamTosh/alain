@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use alain_core::{
-    estimate_tokens, task_terms, ChangedFileSummary, ChangedSummary, ChangedSymbolSummary,
-    ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
-    EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol, OmittedItem, ParseState,
-    ResolvedRevision, RevisionSpec,
+    estimate_tokens, split_terms, task_terms, task_terms_weighted, task_text, ChangedFileSummary,
+    ChangedSummary, ChangedSymbolSummary, ContextCoverage, ContextItem, ContextRequest,
+    ContextResponse, ContextStats, ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole,
+    Index, IndexedSymbol, OmittedItem, ParseState, ResolvedRevision, RevisionSpec, TaskTerm,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -587,9 +587,9 @@ fn score_task_symbol(
     index: &Index,
     symbol: &IndexedSymbol,
     terms: &[String],
-) -> Option<(u32, u32, u64, bool)> {
+) -> Option<(u32, u32, u128, bool)> {
     let mut score = 0u32;
-    let mut term_mask = 0u64;
+    let mut term_mask = 0u128;
     for (term_index, term) in terms.iter().enumerate() {
         let weight = if symbol.name_lower == *term {
             300
@@ -605,7 +605,7 @@ fn score_task_symbol(
         if weight > 0 {
             score += weight;
             if term_index < 64 {
-                term_mask |= 1u64 << term_index;
+                term_mask |= 1u128 << term_index;
             }
         }
     }
@@ -632,7 +632,12 @@ fn score_task_symbol(
     Some((score, symbol.id, term_mask, is_test))
 }
 
-type TaskHit = (u32, u32, u64);
+type TaskHit = (u32, u32, u128);
+
+const TASK_CODE_POOL: usize = 32;
+const TASK_DECLARATIONS_PER_FILE: usize = 2;
+const TASK_DECLARATIONS: usize = 14;
+const TASK_DIVERSITY_TERM_THRESHOLD: usize = 16;
 
 fn sort_task_hits(values: &mut [TaskHit]) {
     values.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
@@ -703,7 +708,7 @@ fn add_task_matches(
         let matched_terms: Vec<&str> = terms
             .iter()
             .enumerate()
-            .filter(|(term_index, _)| *term_index < 64 && mask & (1u64 << term_index) != 0)
+            .filter(|(term_index, _)| *term_index < 128 && mask & (1u128 << term_index) != 0)
             .map(|(_, term)| term.as_str())
             .collect();
         let reason = format!("matches task: {}", matched_terms.join(", "));
@@ -721,6 +726,503 @@ fn add_task_matches(
         ids.push(id);
     }
     ids
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TaskPool {
+    Code,
+    Test,
+    Support,
+}
+
+fn task_pool(role: FileRole) -> Option<TaskPool> {
+    match role {
+        FileRole::Source | FileRole::Migration => Some(TaskPool::Code),
+        FileRole::Test => Some(TaskPool::Test),
+        FileRole::Docs | FileRole::Config | FileRole::Other => Some(TaskPool::Support),
+        FileRole::Generated => None,
+    }
+}
+
+fn task_mentions_support(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const HINTS: &[&str] = &[
+        "readme",
+        "changelog",
+        "contributing",
+        "documentation",
+        "docs",
+        "locale",
+        "locales",
+        "translation",
+        "translations",
+        "i18n",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        "package.json",
+        "cargo.toml",
+        "tsconfig",
+        "dockerfile",
+        "makefile",
+        "workflow",
+        ".github/",
+        "config file",
+        "configuration file",
+    ];
+    HINTS.iter().any(|hint| lower.contains(hint))
+}
+
+#[derive(Clone, Debug)]
+struct TaskPathHit {
+    file_id: u32,
+    score: u32,
+    max_weight: u32,
+    matched_terms: Vec<String>,
+    pool: TaskPool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TaskPathData {
+    bonuses: Vec<u32>,
+    hits: Vec<TaskPathHit>,
+}
+
+/// Match task terms against file stems. The stem is the strongest file-name
+/// signal: "command palette" should reach `CommandPalette.tsx`, without
+/// rewarding every locale JSON in `locales/` for carrying a translated key.
+fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
+    if terms.is_empty() {
+        return TaskPathData {
+            bonuses: vec![0; index.files.len()],
+            hits: Vec::new(),
+        };
+    }
+    let max_query_weight = terms
+        .iter()
+        .map(|term| term.weight)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+
+    let mut tokens: Vec<(u32, Vec<String>)> = Vec::new();
+    let mut df: HashMap<String, u32> = HashMap::new();
+    for (file_id, file) in index.files.iter().enumerate() {
+        if task_pool(file.role).is_none() {
+            continue;
+        }
+        let stem = Path::new(&file.path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("");
+        let stem_tokens = split_terms(stem);
+        if stem_tokens.is_empty() {
+            continue;
+        }
+        for term in terms {
+            if stem_tokens.iter().any(|token| token == &term.text) {
+                *df.entry(term.text.clone()).or_insert(0) += 1;
+            }
+        }
+        tokens.push((file_id as u32, stem_tokens));
+    }
+
+    let mut bonuses = vec![0u32; index.files.len()];
+    let mut hits = Vec::new();
+    for (file_id, stem_tokens) in tokens {
+        let Some(file) = index.file(file_id) else {
+            continue;
+        };
+        let Some(pool) = task_pool(file.role) else {
+            continue;
+        };
+        let mut matched_terms = Vec::new();
+        let mut weighted = 0u32;
+        let mut max_term_weight = 0u32;
+        for term in terms {
+            if stem_tokens.iter().any(|token| token == &term.text) {
+                let count = df.get(&term.text).copied().unwrap_or(1).max(1);
+                let weight = (180u32 / (1 + count)).max(8);
+                weighted = weighted.saturating_add(weight.saturating_mul(term.weight));
+                max_term_weight = max_term_weight.max(term.weight);
+                if !matched_terms.contains(&term.text) {
+                    matched_terms.push(term.text.clone());
+                }
+            }
+        }
+        if weighted == 0 {
+            continue;
+        }
+        bonuses[file_id as usize] = weighted.min(400);
+        hits.push(TaskPathHit {
+            file_id,
+            score: weighted,
+            max_weight: max_term_weight,
+            matched_terms,
+            pool,
+        });
+    }
+
+    // Only down-rank body-only path matches when a title/inline-code path match
+    // actually exists. If the body is the only file-name evidence, keep it strong.
+    let has_high_tier_code_path = hits
+        .iter()
+        .any(|hit| hit.pool == TaskPool::Code && hit.max_weight >= 2);
+    for hit in &mut hits {
+        let base = if max_query_weight <= 1 || !has_high_tier_code_path {
+            250
+        } else {
+            250u32.saturating_mul(hit.max_weight.saturating_sub(1)) / (max_query_weight - 1)
+        };
+        hit.score = base.saturating_add(hit.score);
+    }
+
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| {
+                index
+                    .file(left.file_id)
+                    .map(|file| file.path.as_str())
+                    .cmp(&index.file(right.file_id).map(|file| file.path.as_str()))
+            })
+            .then_with(|| left.file_id.cmp(&right.file_id))
+    });
+
+    TaskPathData { bonuses, hits }
+}
+
+fn declaration_term_weights(index: &Index, terms: &[TaskTerm]) -> Vec<u32> {
+    let names: Vec<String> = index
+        .names
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    terms
+        .iter()
+        .map(|term| {
+            if term.weight <= 1 {
+                return term.weight;
+            }
+            let document_frequency = names
+                .iter()
+                .filter(|name| name.contains(term.text.as_str()))
+                .count();
+            let factor = if document_frequency <= 2 { 2 } else { 1 };
+            term.weight.saturating_mul(factor)
+        })
+        .collect()
+}
+
+fn score_task_symbol_ranked(
+    index: &Index,
+    symbol: &IndexedSymbol,
+    terms: &[TaskTerm],
+    term_weights: &[u32],
+    path_bonus: u32,
+) -> Option<(u32, u32, u128, TaskPool)> {
+    let mut score = 0u32;
+    let mut term_mask = 0u128;
+    for (term_index, term) in terms.iter().enumerate() {
+        let weight: u32 = if symbol.name_lower == term.text {
+            300
+        } else if symbol.name_lower.starts_with(&term.text) {
+            160
+        } else if symbol.name_lower.contains(&term.text) {
+            90
+        } else if symbol.qualified_lower.contains(&term.text) {
+            55
+        } else {
+            0
+        };
+        if weight > 0 {
+            let term_weight = term_weights.get(term_index).copied().unwrap_or(term.weight);
+            score = score.saturating_add(weight.saturating_mul(term_weight));
+            if term_index < 128 {
+                term_mask |= 1u128 << term_index;
+            }
+        }
+    }
+    if score == 0 {
+        return None;
+    }
+    let file = index.file(symbol.file_id)?;
+    let pool = task_pool(file.role)?;
+    if terms
+        .iter()
+        .any(|term| file.path_lower.contains(term.text.as_str()))
+    {
+        score = score.saturating_add(25);
+    }
+    if symbol.is_public {
+        score = score.saturating_add(10);
+    }
+    if file.role.is_test() {
+        score = score.saturating_sub(180);
+    }
+    if path_bonus > 0 {
+        score = score.saturating_add(path_bonus);
+    }
+    Some((score, symbol.id, term_mask, pool))
+}
+
+#[derive(Default)]
+struct RankedTaskShard {
+    code: Vec<TaskHit>,
+    support: Vec<TaskHit>,
+    tests: Vec<TaskHit>,
+}
+
+fn score_task_shard_ranked(
+    index: &Index,
+    shard: &[IndexedSymbol],
+    terms: &[TaskTerm],
+    term_weights: &[u32],
+    path_bonuses: &[u32],
+) -> RankedTaskShard {
+    let mut ranked = RankedTaskShard::default();
+    for symbol in shard {
+        let bonus = path_bonuses
+            .get(symbol.file_id as usize)
+            .copied()
+            .unwrap_or(0);
+        if let Some((score, id, mask, pool)) =
+            score_task_symbol_ranked(index, symbol, terms, term_weights, bonus)
+        {
+            let hit = (score, id, mask);
+            match pool {
+                TaskPool::Code => ranked.code.push(hit),
+                TaskPool::Support => ranked.support.push(hit),
+                TaskPool::Test => ranked.tests.push(hit),
+            }
+        }
+    }
+    sort_task_hits(&mut ranked.code);
+    sort_task_hits(&mut ranked.support);
+    sort_task_hits(&mut ranked.tests);
+    ranked.code.truncate(TASK_CODE_POOL);
+    ranked.support.truncate(4);
+    ranked.tests.truncate(18);
+    ranked
+}
+
+fn ranked_task_hits(
+    index: &Index,
+    terms: &[TaskTerm],
+    path_bonuses: &[u32],
+) -> (Vec<TaskHit>, Vec<TaskHit>, Vec<TaskHit>) {
+    let term_weights = declaration_term_weights(index, terms);
+    const SHARD_SIZE: usize = 1_024;
+    let use_parallel = index.symbols.len() >= SHARD_SIZE * 4;
+    let shards: Vec<RankedTaskShard> = if use_parallel {
+        index
+            .symbols
+            .par_chunks(SHARD_SIZE)
+            .map(|shard| score_task_shard_ranked(index, shard, terms, &term_weights, path_bonuses))
+            .collect()
+    } else {
+        vec![score_task_shard_ranked(
+            index,
+            &index.symbols,
+            terms,
+            &term_weights,
+            path_bonuses,
+        )]
+    };
+    let mut code = Vec::new();
+    let mut support = Vec::new();
+    let mut tests = Vec::new();
+    for shard in shards {
+        code.extend(shard.code);
+        support.extend(shard.support);
+        tests.extend(shard.tests);
+    }
+    sort_task_hits(&mut code);
+    sort_task_hits(&mut support);
+    sort_task_hits(&mut tests);
+    code.truncate(TASK_CODE_POOL);
+    support.truncate(4);
+    tests.truncate(18);
+    (code, support, tests)
+}
+
+struct TaskRankedMatches {
+    code_ids: Vec<u32>,
+    path: TaskPathData,
+    include_support: bool,
+}
+
+fn select_task_code_hits(index: &Index, hits: &[TaskHit], per_file_cap: usize) -> Vec<TaskHit> {
+    let mut selected = Vec::new();
+    let mut per_file: HashMap<u32, usize> = HashMap::new();
+    for hit in hits {
+        let Some(symbol) = index.symbol(hit.1) else {
+            continue;
+        };
+        let count = per_file.entry(symbol.file_id).or_insert(0);
+        if *count >= per_file_cap {
+            continue;
+        }
+        *count += 1;
+        selected.push(*hit);
+        if selected.len() >= TASK_DECLARATIONS {
+            break;
+        }
+    }
+    selected
+}
+
+fn add_task_symbol_hits(
+    index: &Index,
+    candidates: &mut HashMap<String, Candidate>,
+    terms: &[TaskTerm],
+    hits: &[TaskHit],
+    mut consumer_ids: Option<&mut Vec<u32>>,
+) {
+    for (score, id, mask) in hits {
+        let Some(symbol) = index.symbol(*id) else {
+            continue;
+        };
+        let matched_terms: Vec<&str> = terms
+            .iter()
+            .enumerate()
+            .filter(|(term_index, _)| *term_index < 128 && *mask & (1u128 << *term_index) != 0)
+            .map(|(_, term)| term.text.as_str())
+            .collect();
+        let reason = format!("matches task: {}", matched_terms.join(", "));
+        let mut candidate = Candidate::for_symbol(
+            index,
+            symbol,
+            score.saturating_add(30),
+            reason,
+            EvidenceStrength::Inferred,
+        );
+        if let Some(candidate) = candidate.as_mut() {
+            candidate.references = code_ref_count(index, symbol);
+        }
+        merge_candidate(candidates, candidate);
+        if let Some(ids) = consumer_ids.as_mut() {
+            ids.push(*id);
+        }
+    }
+}
+
+fn add_task_matches_ranked(
+    index: &Index,
+    candidates: &mut HashMap<String, Candidate>,
+    terms: &[TaskTerm],
+    include_tests: bool,
+    include_support: bool,
+) -> TaskRankedMatches {
+    let path = task_path_data(index, terms);
+    let (code, support, tests) = ranked_task_hits(index, terms, &path.bonuses);
+    let per_file_cap = if terms.len() >= TASK_DIVERSITY_TERM_THRESHOLD {
+        TASK_DECLARATIONS_PER_FILE
+    } else {
+        usize::MAX
+    };
+    let code = select_task_code_hits(index, &code, per_file_cap);
+    let mut code_ids = Vec::new();
+    add_task_symbol_hits(index, candidates, terms, &code, Some(&mut code_ids));
+
+    // If no code candidate can be found, fall back to documentation/config
+    // candidates instead of returning an empty pack. The support candidates
+    // stay lower priority than code whenever code matches do exist.
+    let has_code_path = path.hits.iter().any(|hit| hit.pool == TaskPool::Code);
+    let include_support = include_support || (code.is_empty() && !has_code_path);
+    let mut selected = code.len();
+    if include_support {
+        add_task_symbol_hits(index, candidates, terms, &support, None);
+        selected += support.len();
+    }
+    if include_tests && selected < 4 {
+        let remaining = 18usize.saturating_sub(selected);
+        add_task_symbol_hits(
+            index,
+            candidates,
+            terms,
+            &tests.into_iter().take(remaining).collect::<Vec<_>>(),
+            None,
+        );
+    }
+    TaskRankedMatches {
+        code_ids,
+        path,
+        include_support,
+    }
+}
+
+fn file_representative_symbol(index: &Index, file_id: u32) -> Option<&IndexedSymbol> {
+    index.symbols_in_file(file_id).max_by(|left, right| {
+        left.is_public
+            .cmp(&right.is_public)
+            .then_with(|| left.span_lines().cmp(&right.span_lines()))
+            .then_with(|| right.start_line.cmp(&left.start_line))
+            .then_with(|| right.id.cmp(&left.id))
+    })
+}
+
+fn add_task_path_candidates(
+    index: &Index,
+    candidates: &mut HashMap<String, Candidate>,
+    path_hits: &[TaskPathHit],
+    include_support: bool,
+) {
+    let mut code_added = 0usize;
+    let mut support_added = 0usize;
+    for hit in path_hits {
+        match hit.pool {
+            TaskPool::Code if code_added < 6 => {}
+            TaskPool::Support if include_support && support_added < 4 => {}
+            _ => continue,
+        }
+        if candidates
+            .values()
+            .any(|candidate| candidate.file_id == hit.file_id)
+        {
+            continue;
+        }
+        if index.file(hit.file_id).is_none() {
+            continue;
+        }
+        let matched = hit
+            .matched_terms
+            .iter()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reason = format!("matches task file name: {matched}");
+        let score = hit.score;
+        let candidate = match file_representative_symbol(index, hit.file_id) {
+            Some(symbol) => {
+                let mut candidate =
+                    Candidate::for_symbol(index, symbol, score, reason, EvidenceStrength::Inferred);
+                if let Some(candidate) = candidate.as_mut() {
+                    candidate.references = code_ref_count(index, symbol);
+                }
+                candidate
+            }
+            None => Candidate::for_file(
+                index,
+                hit.file_id,
+                1,
+                score,
+                reason,
+                EvidenceStrength::Inferred,
+            ),
+        };
+        merge_candidate(candidates, candidate);
+        match hit.pool {
+            TaskPool::Code => code_added += 1,
+            TaskPool::Support => support_added += 1,
+            TaskPool::Test => {}
+        }
+    }
 }
 
 fn add_diff_overlaps(
@@ -961,11 +1463,35 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
         merge_candidate(&mut candidates, candidate);
     }
 
-    let terms = task_terms(&request.task);
-    let task_hits = if terms.is_empty() {
-        Vec::new()
+    let cleaned_task = task_text(&request.task);
+    // Diff-aware packs keep the reviewed canary ranking. Task-only packs cannot
+    // rely on a diff to anchor them, so task matches use file roles and file-stem
+    // evidence instead of letting locale/config/document symbols fill the pack.
+    let task_only = change.changed_symbols.is_empty()
+        && change.changed_files.is_empty()
+        && change.diff_ranges.is_empty();
+    let (task_hits, path_candidates) = if task_only {
+        let ranked_terms = task_terms_weighted(&cleaned_task);
+        if ranked_terms.is_empty() {
+            (Vec::new(), None)
+        } else {
+            let include_support = task_mentions_support(&cleaned_task);
+            let ranked = add_task_matches_ranked(
+                index,
+                &mut candidates,
+                &ranked_terms,
+                include_tests,
+                include_support,
+            );
+            (ranked.code_ids, Some((ranked.path, ranked.include_support)))
+        }
     } else {
-        add_task_matches(index, &mut candidates, &terms)
+        let terms = task_terms(&cleaned_task);
+        if terms.is_empty() {
+            (Vec::new(), None)
+        } else {
+            (add_task_matches(index, &mut candidates, &terms), None)
+        }
     };
     // Give the top task matches their surrounding tests/callers too. These are
     // lower-priority than semantic changes and compete for the same budget.
@@ -973,6 +1499,9 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
         if let Some(symbol) = index.symbol(*id) {
             add_consumers(index, &mut candidates, symbol, 150, include_tests, 80);
         }
+    }
+    if let Some((path, include_support)) = path_candidates {
+        add_task_path_candidates(index, &mut candidates, &path.hits, include_support);
     }
 
     let mut ordered: Vec<Candidate> = candidates.into_values().collect();
