@@ -1,9 +1,9 @@
 # Evaluation
 
-The product claim is not "the index is fast". The claim is that an agent with
-Prost reads less, calls fewer tools, spends fewer tokens and succeeds at least
-as often as the same agent without it. Everything below exists to test that
-claim and to make regressions visible.
+The product claim is not "the index is fast". The hypothesis is that an agent
+with Prost reads less, calls fewer tools, spends fewer tokens and succeeds at
+least as often as the same agent without it. This is **not yet a measured
+result**; everything below exists to test it and make regressions visible.
 
 ## Gates
 
@@ -11,7 +11,7 @@ claim and to make regressions visible.
 
 Already measured by `prost bench`:
 
-- cold index of a 1M-line repository: < 10 s (currently ~1.1 s on M1 Pro);
+- cold index of a 1M-line repository: < 10 s (currently ~1.3 s on M1 Pro with Low Power Mode enabled);
 - exact search: < 1 ms;
 - refs: < 5 ms;
 - context pack, task-only: < 10 ms;

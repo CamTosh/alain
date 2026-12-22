@@ -224,7 +224,7 @@ run timestamps. Hash order is never emitted; all lists have an explicit sort.
 - [x] coverage ledger in every context/refs/impact/explain/search response
 - [x] changed source labelled (`cdiff` / `diff` / `none`)
 - [x] exact-first search mode reported
-- [x] local-only operation; no network or model calls
+- [x] local-only response path; no network or model calls in protocol operations
 - [x] deterministic JSON for a fixed index and request
 - [x] MCP stdio reference server
 - [x] history tools read the optional full-history index

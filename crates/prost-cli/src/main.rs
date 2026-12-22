@@ -26,7 +26,7 @@ const MAX_INLINE_DIFF_BYTES: usize = 8 * 1024 * 1024;
     name = "prost",
     version,
     about = "The local context engine for coding agents.",
-    long_about = "Prost answers one question for a coding agent: which code should it read for this task or change, why, and what was not covered? Local-first. No account, key, network, LLM or embedding service."
+    long_about = "Prost answers one question for a coding agent: which code should it read for this task or change, why, and what was not covered? Local-first. No Prost account or API key, no LLM or embedding service. The explicit --fetch-prs history path uses the network and authenticated GitHub CLI."
 )]
 struct Cli {
     #[command(subcommand)]

@@ -31,8 +31,9 @@ cargo run --release -p prost-cli -- bench --repo . --iterations 30 --json
 
 ## Rules
 
-- The engine must stay local: no network requests, no LLM calls, no embedding
-  service, no hidden fetch for PR refs.
+- The default engine path must stay local: no network requests, no LLM calls,
+  no embedding service and no hidden fetch for PR refs. The sole exception is
+  the explicit `--fetch-prs` history path; it must stay opt-in.
 - Every context item must have reasons. Every context/refs/impact/explain/search
   response must carry coverage.
 - A fixed index + request must be deterministic. Do not let hash iteration order

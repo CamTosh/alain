@@ -47,7 +47,8 @@ test, task match or diff hunk.
 
 - Run `cargo test --workspace`, `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`.
-- No network, LLM or embedding calls in the engine.
+- No network, LLM or embedding calls on the default engine path; the explicit
+  `--fetch-prs` history path is the only network exception.
 - Every response needs coverage; every context item needs reasons.
 - Parser/diff behaviour belongs to the vendored cdiff crates. Do not silently
   fork parser semantics; change upstream or add an adapter with fixtures.

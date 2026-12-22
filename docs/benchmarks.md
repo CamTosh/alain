@@ -5,7 +5,8 @@ generator. This page records the v0.1 baseline.
 
 ## Environment
 
-- Apple M1 Pro, 10 cores, 32 GB, macOS 26.5.2.
+- Apple M1 Pro, 10 cores, 32 GB RAM, macOS 26.5.2.
+- macOS Low Power Mode enabled; absolute timings are conservative.
 - Release build (`cargo build --release -p prost-cli`).
 - Warm in-memory index for the query rows.
 - 2026-12-22.
@@ -54,13 +55,13 @@ merge is deterministic. Above ten threads the machine has no more cores to give.
 
 ## Prost repository
 
-At v0.1 (206 files, 3,615 declarations, 51,162 references):
+At v0.1 (207 files, 3,623 declarations, 51,379 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 99 ms |
+| Cold index | 106 ms |
 | Search, exact name | 0.014 ms p50 |
-| Refs | 0.947 ms p50 |
+| Refs | 0.957 ms p50 |
 | Context, task-only | 1.14 ms p50 |
 
 ## Reproduce

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0 — 2026-12-22
 
 - Renamed the project and command to **Prost** (previously the Ocell working
   name). Crates are `prost-core`, `prost-engine` and `prost-cli`; the binary is

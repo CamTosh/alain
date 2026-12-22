@@ -1,24 +1,66 @@
 # Prost
 
-**The local context engine for coding agents.**  
-*The LSP of context — a local reference engine and an open protocol in the making, not a harness, model, provider or SaaS.*
+[![CI](https://github.com/CamTosh/prost/actions/workflows/ci.yml/badge.svg)](https://github.com/CamTosh/prost/actions/workflows/ci.yml)
 
-A coding agent discovers code with `grep` → `read` → `grep` → `read`. That is
-slow, noisy, expensive, non-deterministic and has no coverage ledger. Prost
-answers the question underneath every one of those calls:
+**A local context engine for coding agents.**  
+*A local reference index and context pack — not a harness, model, provider or SaaS.*
+
+A coding agent often discovers code with `grep` → `read` → `grep` → `read`. That
+can be slow, noisy and leave no coverage record. Prost answers the question
+underneath those calls:
 
 > **Which code should this agent read for this task or change, why, and what was not covered?**
 
-It returns a minimal, ranked, token-budgeted context pack. The agent reads less,
-answers faster and costs less. No account, key, network, telemetry, LLM or
-embedding service is involved.
+It returns a ranked, token-budgeted context pack from a local index. The design
+goal is to reduce reading and tool calls and make the evidence explicit; that
+goal is not yet proven end-to-end. The v0.2 evaluation is the measurement gate
+(see [docs/evaluation.md](docs/evaluation.md)).
+
+Prost is local-first: no Prost account, API key, telemetry, LLM or embedding
+service. The only network path is the explicit `--fetch-prs` history path
+(`prost history index --fetch-prs` or `prost index --full --fetch-prs`), which
+uses an authenticated `gh` CLI. See [What it is](#what-it-is) and
+[What it isn't](#what-it-isnt).
 
 **Prost** is short, friendly and easy to type. It is unrelated to the established
 Rust protobuf crate of the same name: the command is `prost`, while the packages
 are `prost-core`, `prost-engine` and `prost-cli`. See
 [docs/naming.md](docs/naming.md) for the namespace decision and naming history.
 
-## The loop
+## What it is
+
+- A local index of a repository's current tree and, optionally, its git history.
+- A context planner that returns ranked declarations, callers, tests, changed
+  files, reasons and an explicit coverage ledger.
+- A CLI and a stdio MCP server usable from different harnesses and models.
+- Deterministic for a fixed index and request, with lexical (not type-aware)
+  references.
+- MIT-licensed source. No Prost account, API key, telemetry, LLM or embedding
+  service is needed.
+
+## What it isn't
+
+- **Not a coding agent, harness, chat UI, model or provider.** It gives another
+  agent evidence; it does not run the agent loop.
+- **Not an LSP or type checker.** Same-named declarations share references;
+  inference, overload resolution and types are out of scope for v0.1.
+- **Not a code executor or hosted service.** It runs no repository code and has
+  no hosted server, account or multi-tenant backend.
+- **Not fully offline when you opt into PR metadata.**
+  `prost history index --fetch-prs` (and `prost index --full --fetch-prs`) uses
+  an authenticated GitHub CLI. No other command fetches.
+- **Not an incremental watcher yet.** The index is a snapshot; use `prost index`
+  or MCP `refresh` after edits.
+- **Not a general full-text search engine.** Search is exact-first over
+  declarations and file paths, with a lexical fallback. It is not a text search
+  product.
+- **Not yet proven to reduce agent tool calls or tokens end-to-end.** Micro
+  benchmarks are measured; the agent-level evaluation in
+  [docs/evaluation.md](docs/evaluation.md) is the next gate.
+- **Not published to crates.io or npm yet.** Install from this checkout or the
+  public git repository.
+
+## The intended loop (illustrative)
 
 Without Prost:
 
@@ -37,12 +79,20 @@ context(task="fix retry billing", budget=8000)
   → coverage: 1,244 parsed, 2 unsupported, 0 changed files unparsed
 ```
 
-One call instead of six. Four files instead of forty. A reason for every item,
-and an honest ledger for everything that was **not** covered.
+The fields and shape in this example are real protocol fields; the counts are
+illustrative, not an agent-level benchmark. The hypothesis is that replacing a
+chain of searches with one reasoned pack reduces tool calls and tokens without
+losing success. The v0.2 evaluation exists to test that claim.
 
 ## Quick start
 
-Install the command (Rust 1.87+). This puts `prost` on your `PATH`:
+Install the command (Rust 1.87+). From the public repository:
+
+```bash
+cargo install --git https://github.com/CamTosh/prost --locked prost-cli
+```
+
+Or, from a local checkout:
 
 ```bash
 cargo install --path crates/prost-cli
@@ -343,15 +393,17 @@ protocol. See [docs/protocol.md](docs/protocol.md).
 
 ## Performance
 
-Measured with the release binary on an Apple M1 Pro (10 cores, 32 GB), 2026-12-21.
-`prost bench` reports p50 after a warm in-memory index. The "context" row below is
-the **task-only** pack; a `--rev` or `--diff` query additionally runs git and
+Measured with the release binary on an Apple M1 Pro (10 cores, 32 GB RAM),
+macOS 26.5.2, on 2026-12-22. The machine has macOS **Low Power Mode enabled**,
+so these are conservative absolute timings; they may improve with it off.
+`prost bench` reports p50 after a warm in-memory index. The "context" row below
+is the **task-only** pack; a `--rev` or `--diff` query additionally runs git and
 cdiff.
 
 | Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
 | 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,260 ms** | **0.001 ms** | **0.136 ms** | **1.25 ms** |
-| Prost's own repo at v0.1 (206 files · 3,615 symbols · 51,162 refs) | **99 ms** | **0.014 ms** | **0.947 ms** | **1.14 ms** |
+| Prost's own repo at v0.1 (207 files · 3,623 symbols · 51,379 refs) | **106 ms** | **0.014 ms** | **0.957 ms** | **1.14 ms** |
 
 The cold index measurement includes parallel parsing, declaration extraction and
 the global identifier scan; `prost index` adds the cache write on top of that.
@@ -373,6 +425,12 @@ project commits across 31 refs, 19 PRs, 7,273 changed file paths) including
 GitHub PR metadata; 1.51 s engine total, with tree and history overlapping, on
 10 worker threads. Stashes are excluded from project history; details and the
 CPU-utilization note are in [docs/benchmarks.md](docs/benchmarks.md).
+
+A much larger local case: 157,610 commits, 9,968 files, 2,120,423 references and
+2,982 refs completed `prost index --full` without a network fetch in 14.1 s
+process wall / 11.8 s engine time (10 threads, 1.5 GB peak RSS), with 20,342 PRs
+inferred from commit messages. Its history index is 347.6 MB. Details and the
+Git 2.98.0 comparison are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Architecture
 
@@ -400,9 +458,9 @@ worktree / git refs
 - **Rust workspace**: `prost-core` (model, token estimation, protocol types),
   `prost-engine` (indexer, git resolution, cdiff integration, ranking),
   `prost-cli` (CLI and MCP server; the binary is `prost`).
-- **Local**: cache under `.prost/`; no network calls from the engine. The one
-  explicit opt-in is `prost history index --fetch-prs`, which uses `gh` and may
-  fetch missing PR head objects.
+- **Local**: cache under `.prost/`; the default data path is offline. The one
+  explicit network opt-in is the `--fetch-prs` history path, which uses `gh` and
+  may fetch missing PR head objects.
 - **Cross-language**: reuses cdiff's tree-sitter adapters for TypeScript,
   JavaScript, TSX, Python, Go, Rust, PHP, C, C++, Zig, Java, C#, Swift, Ruby,
   Bash plus JSON, YAML, TOML, SQL, Markdown and Prisma documents.
@@ -487,7 +545,8 @@ cargo run --release -p prost-cli -- bench --repo . --iterations 30
 
 Rules of the house:
 
-- no network, no LLM, no embedding service in the engine;
+- no network on the default engine path; the sole exception is the explicit
+  `--fetch-prs` history path, and no LLM or embedding service is ever used;
 - every response must state its coverage;
 - every item must state its reason;
 - a fixed index + task + budget must produce the same pack;

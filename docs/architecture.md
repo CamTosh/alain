@@ -197,9 +197,11 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
 
 See [protocol.md](protocol.md) for the field contract and conformance checklist.
 
-## Local-only boundary
+## Local boundary
 
-- No network calls; no auth; no telemetry; no model provider.
+- The default data path makes no network calls and needs no auth, telemetry or
+  model provider. The explicit `--fetch-prs` history path is the sole network
+  exception and requires an authenticated GitHub CLI.
 - Subprocesses are limited to `git` and the empty-tree hash computation.
 - Files larger than `index.max_file_bytes` (default 2 MiB), symlinks and binary
   files are skipped and reported.
