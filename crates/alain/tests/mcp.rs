@@ -200,6 +200,42 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
         .iter()
         .any(|hit| hit["commit"]["subject"] == "initial"));
 
+    // A watcher or another CLI process can update index.bin while this server
+    // is warm. The next tool call must reload it instead of serving the old
+    // snapshot forever.
+    fs::write(
+        root.join("src/retry.ts"),
+        "export function renamedPayment(amount: number) {\n  return amount;\n}\n",
+    )
+    .unwrap();
+    let reindex = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["index", "--repo"])
+        .arg(root)
+        .output()
+        .expect("alain index");
+    assert!(
+        reindex.status.success(),
+        "reindex failed: {}",
+        String::from_utf8_lossy(&reindex.stderr)
+    );
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": "renamedPayment"}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let reloaded: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reloaded["result"]["isError"], false);
+    let reloaded_payload: serde_json::Value =
+        serde_json::from_str(reloaded["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(reloaded_payload["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| hit["symbol"]["name"] == "renamedPayment"));
+
     let _ = child.kill();
     let _ = child.wait();
 }
