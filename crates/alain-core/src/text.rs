@@ -62,15 +62,194 @@ pub fn split_terms(text: &str) -> Vec<String> {
 /// screenshots and links whose host/path tokens would otherwise compete with
 /// code identifiers. Ordinary HTML-like code such as `<textarea>` is kept.
 pub fn task_terms(text: &str) -> Vec<String> {
-    split_terms(&task_text(text))
+    task_terms_weighted(text)
         .into_iter()
-        .filter(|term| term.len() >= 2 && !TASK_STOPWORDS.contains(&term.as_str()))
+        .map(|term| term.text)
         .collect()
 }
 
-/// Strip URL and media noise from a task while preserving technical text.
+pub const TASK_TERM_LIMIT: usize = 128;
+pub const TASK_TITLE_WEIGHT: u32 = 2;
+
+/// A task term with its relative importance. The first substantive line is
+/// the task summary; later lines are details and weigh less.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskTerm {
+    pub text: String,
+    pub weight: u32,
+}
+
+/// Extract weighted task terms. Terms are kept in first-appearance order and
+/// capped at 64 so the scorer's term mask and the emitted reasons cover the
+/// complete set. Boilerplate sections, URLs, media and contraction fragments
+/// are removed before extraction.
+pub fn task_terms_weighted(text: &str) -> Vec<TaskTerm> {
+    let cleaned = task_text(text);
+    let mut terms: Vec<TaskTerm> = Vec::new();
+    let mut title_seen = false;
+    for line in cleaned.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let weight = if title_seen { 1 } else { TASK_TITLE_WEIGHT };
+        title_seen = true;
+        for term in split_terms(line) {
+            if term.len() < 2 || TASK_STOPWORDS.contains(&term.as_str()) {
+                continue;
+            }
+            if let Some(existing) = terms.iter_mut().find(|existing| existing.text == term) {
+                if weight > existing.weight {
+                    existing.weight = weight;
+                }
+            } else if terms.len() < TASK_TERM_LIMIT {
+                terms.push(TaskTerm { text: term, weight });
+            }
+        }
+    }
+    terms
+}
+
+/// Strip URL, media and issue-template noise from a task while preserving
+/// technical text.
 pub fn task_text(text: &str) -> String {
-    strip_urls(&strip_media_tags(text))
+    strip_urls(&strip_media_tags(&strip_task_sections(text)))
+}
+
+fn strip_task_sections(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut skip_level: Option<usize> = None;
+    let mut fence: Option<char> = None;
+    let mut seen_content = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(&marker.to_string().repeat(3)) {
+                fence = None;
+            }
+            if skip_level.is_none() {
+                out.push_str(line);
+                out.push('\n');
+                if !trimmed.is_empty() {
+                    seen_content = true;
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(if trimmed.starts_with("```") { '`' } else { '~' });
+            if skip_level.is_none() {
+                out.push_str(line);
+                out.push('\n');
+                seen_content = true;
+            }
+            continue;
+        }
+        if let Some((level, title)) = markdown_heading(trimmed) {
+            if skip_level.is_some_and(|skip| level > skip) {
+                continue;
+            }
+            if skip_level.is_some() {
+                skip_level = None;
+            }
+            if is_boilerplate_heading(title) && seen_content {
+                skip_level = Some(level);
+                continue;
+            }
+        } else if skip_level.is_some() {
+            continue;
+        }
+        if seen_content && (is_metadata_line(trimmed) || is_attachment_line(trimmed)) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if !trimmed.is_empty() {
+            seen_content = true;
+        }
+    }
+    out
+}
+
+fn markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&level) {
+        return None;
+    }
+    let rest = &line[level..];
+    if !rest.chars().next().is_some_and(|ch| ch.is_whitespace()) {
+        return None;
+    }
+    let title = rest.trim().trim_end_matches('#').trim();
+    Some((level, title))
+}
+
+fn is_boilerplate_heading(title: &str) -> bool {
+    let mut lower = title.trim().trim_end_matches(':').to_ascii_lowercase();
+    if let Some(index) = lower.find('(') {
+        lower.truncate(index);
+        lower = lower.trim().to_string();
+    }
+    const BLOCKED: &[&str] = &[
+        "environment",
+        "additional info",
+        "additional information",
+        "screenshots",
+        "screenshots or video",
+        "screen recording",
+        "screen recordings",
+        "system information",
+        "system info",
+        "device",
+        "platform",
+        "metadata",
+        "browser",
+        "os",
+        "video",
+        "images",
+        "media",
+    ];
+    BLOCKED.contains(&lower.as_str())
+}
+
+fn is_metadata_line(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "os:",
+        "browser:",
+        "version:",
+        "zoom level:",
+        "reproducible in incognito:",
+        "app:",
+        "device:",
+        "platform:",
+        "node:",
+        "npm:",
+        "pnpm:",
+        "yarn:",
+        "chrome:",
+        "firefox:",
+        "safari:",
+        "edge:",
+        "chromium:",
+        "helium:",
+    ];
+    PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_attachment_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.trim_start().starts_with("![") {
+        return true;
+    }
+    const PHRASES: &[&str] = &[
+        "video attached",
+        "image attached",
+        "screenshot attached",
+        "see attached",
+        "attached below",
+        "attached for reference",
+    ];
+    PHRASES.iter().any(|phrase| lower.contains(phrase))
 }
 
 fn strip_media_tags(text: &str) -> String {
@@ -282,6 +461,45 @@ pub const TASK_STOPWORDS: &[&str] = &[
     "here",
     "there",
     "now",
+    // Contraction fragments left by apostrophe splitting ("drag-and-drop'ing").
+    "ed",
+    "ing",
+    "ll",
+    "ve",
+    "re",
+    "don",
+    "doesn",
+    "isn",
+    "aren",
+    "wasn",
+    "weren",
+    "hasn",
+    "haven",
+    "hadn",
+    "didn",
+    "couldn",
+    "wouldn",
+    "shouldn",
+    "mustn",
+    "needn",
+    "mightn",
+    "won",
+    // Issue-template labels and fluff. Technical feature nouns such as
+    // "browser", "video" or "screenshot" are handled by section/media
+    // stripping instead of being banned from real tasks.
+    "description",
+    "steps",
+    "step",
+    "reproduce",
+    "reproduction",
+    "repro",
+    "expected",
+    "actual",
+    "behavior",
+    "behaviour",
+    "additional",
+    "info",
+    "information",
 ];
 
 /// Keep the first `max` lines and say whether anything was dropped.
@@ -341,6 +559,86 @@ mod tests {
         assert!(!terms.contains(&"github".to_string()));
         assert!(!terms.contains(&"https".to_string()));
         assert!(!terms.contains(&"preview".to_string()));
+    }
+
+    #[test]
+    fn task_terms_weight_first_line() {
+        let terms = task_terms_weighted("command palette\n\nrecents in selection mode");
+        let command = terms
+            .iter()
+            .find(|term| term.text == "command")
+            .expect("title term");
+        let recents = terms
+            .iter()
+            .find(|term| term.text == "recents")
+            .expect("body term");
+        assert_eq!(command.weight, TASK_TITLE_WEIGHT);
+        assert_eq!(recents.weight, 1);
+    }
+
+    #[test]
+    fn task_terms_strip_boilerplate_sections_and_metadata() {
+        let text = "Fix command palette\n\n### Environment\nOS: MacOS\nBrowser: Chrome\n\n\
+                    ### Additional Info\nVideo attached below\n\n\
+                    ### Expected Behavior\nstill shows recents\n";
+        let terms = task_terms(text);
+        for expected in ["command", "palette", "still", "shows", "recents"] {
+            assert!(
+                terms.contains(&expected.to_string()),
+                "missing {expected}: {terms:?}"
+            );
+        }
+        for removed in [
+            "mac",
+            "chrome",
+            "video",
+            "attached",
+            "environment",
+            "expected",
+            "behavior",
+        ] {
+            assert!(
+                !terms.contains(&removed.to_string()),
+                "kept {removed}: {terms:?}"
+            );
+        }
+
+        let metadata = task_terms(
+            "Instant replacement\n\nOS: MacOS\nBrowser: Helium\nApp: https://excalidraw.com/\n\nfile is replaced",
+        );
+        for removed in ["mac", "os", "helium", "excalidraw", "https"] {
+            assert!(
+                !metadata.contains(&removed.to_string()),
+                "kept {removed}: {metadata:?}"
+            );
+        }
+        assert!(metadata.contains(&"replacement".to_string()));
+    }
+
+    #[test]
+    fn task_terms_drop_contraction_fragments() {
+        let terms = task_terms("drag-and-drop'ing a file");
+        assert!(terms.contains(&"drag".to_string()));
+        assert!(terms.contains(&"drop".to_string()));
+        for removed in ["ing", "ed", "ll", "ve", "re"] {
+            assert!(
+                !terms.contains(&removed.to_string()),
+                "kept {removed}: {terms:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_terms_are_capped_and_keep_code_fences() {
+        let many = (0..200)
+            .map(|index| format!("term{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(task_terms(&many).len(), TASK_TERM_LIMIT);
+
+        let fenced = task_terms("Task\n\n```\n# Environment\nOS: MacOS\n```\nkeep");
+        assert!(fenced.contains(&"environment".to_string()));
+        assert!(fenced.contains(&"mac".to_string()));
     }
 
     #[test]

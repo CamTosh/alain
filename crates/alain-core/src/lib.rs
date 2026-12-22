@@ -14,4 +14,7 @@ pub use history::*;
 pub use memory::*;
 pub use model::*;
 pub use project::*;
-pub use text::{estimate_tokens, split_terms, task_terms, task_text, truncate_lines};
+pub use text::{
+    estimate_tokens, split_terms, task_terms, task_terms_weighted, task_text, truncate_lines,
+    TaskTerm,
+};

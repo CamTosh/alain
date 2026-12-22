@@ -606,3 +606,45 @@ fn task_only_pack_keeps_docs_out_when_the_task_does_not_target_them() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn task_only_pack_weights_summary_terms_above_body_terms() {
+    let temp = init_empty_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/zeta.ts",
+        "export function paletteHandler() { return 1; }\n",
+    );
+    write(
+        root,
+        "src/alpha.ts",
+        "export function detailsHandler() { return 1; }\n",
+    );
+    commit_all(root, "title weight fixture");
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "palette\n\ndetails".into(),
+        budget: 8_000,
+        max_items: 24,
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    let first = response
+        .items
+        .iter()
+        .find(|item| item.symbol.is_some())
+        .expect("symbol item");
+    assert_eq!(
+        first.path,
+        "src/zeta.ts",
+        "the summary term should outrank the body term: {:?}",
+        response
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    );
+}

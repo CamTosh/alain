@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use alain_core::{
-    estimate_tokens, split_terms, task_terms, task_text, ChangedFileSummary, ChangedSummary,
-    ChangedSymbolSummary, ContextCoverage, ContextItem, ContextRequest, ContextResponse,
-    ContextStats, ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol,
-    OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
+    estimate_tokens, split_terms, task_terms, task_terms_weighted, task_text, ChangedFileSummary,
+    ChangedSummary, ChangedSymbolSummary, ContextCoverage, ContextItem, ContextRequest,
+    ContextResponse, ContextStats, ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole,
+    Index, IndexedSymbol, OmittedItem, ParseState, ResolvedRevision, RevisionSpec, TaskTerm,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -587,9 +587,9 @@ fn score_task_symbol(
     index: &Index,
     symbol: &IndexedSymbol,
     terms: &[String],
-) -> Option<(u32, u32, u64, bool)> {
+) -> Option<(u32, u32, u128, bool)> {
     let mut score = 0u32;
-    let mut term_mask = 0u64;
+    let mut term_mask = 0u128;
     for (term_index, term) in terms.iter().enumerate() {
         let weight = if symbol.name_lower == *term {
             300
@@ -605,7 +605,7 @@ fn score_task_symbol(
         if weight > 0 {
             score += weight;
             if term_index < 64 {
-                term_mask |= 1u64 << term_index;
+                term_mask |= 1u128 << term_index;
             }
         }
     }
@@ -632,7 +632,7 @@ fn score_task_symbol(
     Some((score, symbol.id, term_mask, is_test))
 }
 
-type TaskHit = (u32, u32, u64);
+type TaskHit = (u32, u32, u128);
 
 fn sort_task_hits(values: &mut [TaskHit]) {
     values.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
@@ -703,7 +703,7 @@ fn add_task_matches(
         let matched_terms: Vec<&str> = terms
             .iter()
             .enumerate()
-            .filter(|(term_index, _)| *term_index < 64 && mask & (1u64 << term_index) != 0)
+            .filter(|(term_index, _)| *term_index < 128 && mask & (1u128 << term_index) != 0)
             .map(|(_, term)| term.as_str())
             .collect();
         let reason = format!("matches task: {}", matched_terms.join(", "));
@@ -788,7 +788,7 @@ struct TaskPathData {
 /// Match task terms against file stems. The stem is the strongest file-name
 /// signal: "command palette" should reach `CommandPalette.tsx`, without
 /// rewarding every locale JSON in `locales/` for carrying a translated key.
-fn task_path_data(index: &Index, terms: &[String]) -> TaskPathData {
+fn task_path_data(index: &Index, terms: &[TaskTerm]) -> TaskPathData {
     if terms.is_empty() {
         return TaskPathData {
             bonuses: vec![0; index.files.len()],
@@ -811,8 +811,8 @@ fn task_path_data(index: &Index, terms: &[String]) -> TaskPathData {
             continue;
         }
         for term in terms {
-            if stem_tokens.iter().any(|token| token == term) {
-                *df.entry(term.clone()).or_insert(0) += 1;
+            if stem_tokens.iter().any(|token| token == &term.text) {
+                *df.entry(term.text.clone()).or_insert(0) += 1;
             }
         }
         tokens.push((file_id as u32, stem_tokens));
@@ -830,12 +830,12 @@ fn task_path_data(index: &Index, terms: &[String]) -> TaskPathData {
         let mut matched_terms = Vec::new();
         let mut weighted = 0u32;
         for term in terms {
-            if stem_tokens.iter().any(|token| token == term) {
-                let count = df.get(term).copied().unwrap_or(1).max(1);
+            if stem_tokens.iter().any(|token| token == &term.text) {
+                let count = df.get(&term.text).copied().unwrap_or(1).max(1);
                 let weight = (180u32 / (1 + count)).max(8);
-                weighted = weighted.saturating_add(weight);
-                if !matched_terms.contains(term) {
-                    matched_terms.push(term.clone());
+                weighted = weighted.saturating_add(weight.saturating_mul(term.weight));
+                if !matched_terms.contains(&term.text) {
+                    matched_terms.push(term.text.clone());
                 }
             }
         }
@@ -870,16 +870,51 @@ fn task_path_data(index: &Index, terms: &[String]) -> TaskPathData {
 fn score_task_symbol_ranked(
     index: &Index,
     symbol: &IndexedSymbol,
-    terms: &[String],
+    terms: &[TaskTerm],
     path_bonus: u32,
-) -> Option<(u32, u32, u64, TaskPool)> {
-    let (mut score, id, mask, _) = score_task_symbol(index, symbol, terms)?;
-    if path_bonus > 0 {
-        score = score.saturating_add(path_bonus);
+) -> Option<(u32, u32, u128, TaskPool)> {
+    let mut score = 0u32;
+    let mut term_mask = 0u128;
+    for (term_index, term) in terms.iter().enumerate() {
+        let weight: u32 = if symbol.name_lower == term.text {
+            300
+        } else if symbol.name_lower.starts_with(&term.text) {
+            160
+        } else if symbol.name_lower.contains(&term.text) {
+            90
+        } else if symbol.qualified_lower.contains(&term.text) {
+            55
+        } else {
+            0
+        };
+        if weight > 0 {
+            score = score.saturating_add(weight.saturating_mul(term.weight));
+            if term_index < 128 {
+                term_mask |= 1u128 << term_index;
+            }
+        }
+    }
+    if score == 0 {
+        return None;
     }
     let file = index.file(symbol.file_id)?;
     let pool = task_pool(file.role)?;
-    Some((score, id, mask, pool))
+    if terms
+        .iter()
+        .any(|term| file.path_lower.contains(term.text.as_str()))
+    {
+        score = score.saturating_add(25);
+    }
+    if symbol.is_public {
+        score = score.saturating_add(10);
+    }
+    if file.role.is_test() {
+        score = score.saturating_sub(180);
+    }
+    if path_bonus > 0 {
+        score = score.saturating_add(path_bonus);
+    }
+    Some((score, symbol.id, term_mask, pool))
 }
 
 #[derive(Default)]
@@ -892,7 +927,7 @@ struct RankedTaskShard {
 fn score_task_shard_ranked(
     index: &Index,
     shard: &[IndexedSymbol],
-    terms: &[String],
+    terms: &[TaskTerm],
     path_bonuses: &[u32],
 ) -> RankedTaskShard {
     let mut ranked = RankedTaskShard::default();
@@ -922,7 +957,7 @@ fn score_task_shard_ranked(
 
 fn ranked_task_hits(
     index: &Index,
-    terms: &[String],
+    terms: &[TaskTerm],
     path_bonuses: &[u32],
 ) -> (Vec<TaskHit>, Vec<TaskHit>, Vec<TaskHit>) {
     const SHARD_SIZE: usize = 1_024;
@@ -966,7 +1001,7 @@ struct TaskRankedMatches {
 fn add_task_symbol_hits(
     index: &Index,
     candidates: &mut HashMap<String, Candidate>,
-    terms: &[String],
+    terms: &[TaskTerm],
     hits: &[TaskHit],
     mut consumer_ids: Option<&mut Vec<u32>>,
 ) {
@@ -977,8 +1012,8 @@ fn add_task_symbol_hits(
         let matched_terms: Vec<&str> = terms
             .iter()
             .enumerate()
-            .filter(|(term_index, _)| *term_index < 64 && *mask & (1u64 << *term_index) != 0)
-            .map(|(_, term)| term.as_str())
+            .filter(|(term_index, _)| *term_index < 128 && *mask & (1u128 << *term_index) != 0)
+            .map(|(_, term)| term.text.as_str())
             .collect();
         let reason = format!("matches task: {}", matched_terms.join(", "));
         let mut candidate = Candidate::for_symbol(
@@ -1001,7 +1036,7 @@ fn add_task_symbol_hits(
 fn add_task_matches_ranked(
     index: &Index,
     candidates: &mut HashMap<String, Candidate>,
-    terms: &[String],
+    terms: &[TaskTerm],
     include_tests: bool,
     include_support: bool,
 ) -> TaskRankedMatches {
@@ -1336,27 +1371,34 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
     }
 
     let cleaned_task = task_text(&request.task);
-    let terms = task_terms(&cleaned_task);
     // Diff-aware packs keep the reviewed canary ranking. Task-only packs cannot
     // rely on a diff to anchor them, so task matches use file roles and file-stem
     // evidence instead of letting locale/config/document symbols fill the pack.
     let task_only = change.changed_symbols.is_empty()
         && change.changed_files.is_empty()
         && change.diff_ranges.is_empty();
-    let (task_hits, path_candidates) = if terms.is_empty() {
-        (Vec::new(), None)
-    } else if task_only {
-        let include_support = task_mentions_support(&cleaned_task);
-        let ranked = add_task_matches_ranked(
-            index,
-            &mut candidates,
-            &terms,
-            include_tests,
-            include_support,
-        );
-        (ranked.code_ids, Some((ranked.path, include_support)))
+    let (task_hits, path_candidates) = if task_only {
+        let ranked_terms = task_terms_weighted(&cleaned_task);
+        if ranked_terms.is_empty() {
+            (Vec::new(), None)
+        } else {
+            let include_support = task_mentions_support(&cleaned_task);
+            let ranked = add_task_matches_ranked(
+                index,
+                &mut candidates,
+                &ranked_terms,
+                include_tests,
+                include_support,
+            );
+            (ranked.code_ids, Some((ranked.path, include_support)))
+        }
     } else {
-        (add_task_matches(index, &mut candidates, &terms), None)
+        let terms = task_terms(&cleaned_task);
+        if terms.is_empty() {
+            (Vec::new(), None)
+        } else {
+            (add_task_matches(index, &mut candidates, &terms), None)
+        }
     };
     // Give the top task matches their surrounding tests/callers too. These are
     // lower-priority than semantic changes and compete for the same budget.
