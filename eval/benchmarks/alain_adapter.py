@@ -234,6 +234,9 @@ def response_metadata(
     }
     if files is not None:
         metadata["files"] = int(files)
+    evidence = response.get("evidence")
+    if isinstance(evidence, Mapping):
+        metadata["evidence"] = dict(evidence)
     return metadata
 
 

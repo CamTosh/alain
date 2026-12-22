@@ -61,6 +61,7 @@ def sample_response() -> dict:
             "refs_indexed": 40,
             "symbols_indexed": 12,
         },
+        "evidence": {"confirmed": 1, "lexical": 2, "inferred": 0, "unknown": 0},
     }
 
 
@@ -148,6 +149,7 @@ class ContextConversionTests(unittest.TestCase):
         self.assertEqual(metadata["files"], 2)
         self.assertEqual(metadata["elapsed_ms"], 12.5)
         self.assertEqual(metadata["coverage"]["files_parsed"], 9)
+        self.assertEqual(metadata["evidence"]["lexical"], 2)
 
     def test_context_stats_are_means(self) -> None:
         stats = context_stats(
