@@ -14,8 +14,9 @@ Do not open a public issue until a fix or mitigation is available.
 
 - **Network:** none from the engine by default. `--pr` resolves pre-existing
   local refs and never fetches. The explicit `alain history index --fetch-prs`
-  command is the only network opt-in: it uses GitHub CLI (`gh`) for PR metadata
-  and fetches only PR head objects that are not already local.
+  command is the only network opt-in: it uses GitHub CLI (`gh`) for PR metadata,
+  descriptions and review comments, and fetches only PR head objects that are
+  not already local.
 - **Processes:** `git` is invoked with the repository path as a subprocess.
   Alain itself does not run project code.
 - **Files:** symlinks are not followed; oversized and binary files are skipped

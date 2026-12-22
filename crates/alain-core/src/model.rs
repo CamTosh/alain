@@ -688,6 +688,111 @@ pub struct CommitView {
     pub date: String,
 }
 
+/// How strongly a relationship is known.
+///
+/// `confirmed` is a direct parser/git/GitHub/CODEOWNERS record.
+/// `lexical` is an identifier-name match without scope or type resolution.
+/// `inferred` is a heuristic such as a PR number parsed from a commit subject.
+/// `unknown` is not covered or not resolvable; read the coverage ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceStrength {
+    Confirmed,
+    Lexical,
+    Inferred,
+    Unknown,
+}
+
+impl EvidenceStrength {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Lexical => "lexical",
+            Self::Inferred => "inferred",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Human meanings for the four evidence strengths.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EvidenceLegend {
+    pub confirmed: String,
+    pub lexical: String,
+    pub inferred: String,
+    pub unknown: String,
+}
+
+impl Default for EvidenceLegend {
+    fn default() -> Self {
+        Self {
+            confirmed: "Direct parser, git, GitHub or CODEOWNERS record.".to_string(),
+            lexical: "Identifier name match without scope or type resolution.".to_string(),
+            inferred: "Heuristic link, such as a PR number parsed from a commit subject."
+                .to_string(),
+            unknown: "Not covered, unresolved or unavailable; read the coverage ledger."
+                .to_string(),
+        }
+    }
+}
+
+/// Counts of evidence strengths in a response, plus the meaning of each level.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EvidenceSummary {
+    pub confirmed: usize,
+    pub lexical: usize,
+    pub inferred: usize,
+    pub unknown: usize,
+    pub legend: EvidenceLegend,
+}
+
+impl EvidenceSummary {
+    pub fn from_strengths(strengths: impl IntoIterator<Item = EvidenceStrength>) -> Self {
+        let mut summary = Self::default();
+        for strength in strengths {
+            match strength {
+                EvidenceStrength::Confirmed => summary.confirmed += 1,
+                EvidenceStrength::Lexical => summary.lexical += 1,
+                EvidenceStrength::Inferred => summary.inferred += 1,
+                EvidenceStrength::Unknown => summary.unknown += 1,
+            }
+        }
+        summary
+    }
+
+    pub fn counts(confirmed: usize, lexical: usize, inferred: usize, unknown: usize) -> Self {
+        Self {
+            confirmed,
+            lexical,
+            inferred,
+            unknown,
+            ..Self::default()
+        }
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.confirmed += other.confirmed;
+        self.lexical += other.lexical;
+        self.inferred += other.inferred;
+        self.unknown += other.unknown;
+    }
+
+    pub fn strengths(&self) -> Vec<EvidenceStrength> {
+        let mut strengths = Vec::new();
+        strengths.extend(std::iter::repeat_n(
+            EvidenceStrength::Confirmed,
+            self.confirmed,
+        ));
+        strengths.extend(std::iter::repeat_n(EvidenceStrength::Lexical, self.lexical));
+        strengths.extend(std::iter::repeat_n(
+            EvidenceStrength::Inferred,
+            self.inferred,
+        ));
+        strengths.extend(std::iter::repeat_n(EvidenceStrength::Unknown, self.unknown));
+        strengths
+    }
+}
+
 /// One reference occurrence, enriched with its source line.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RefView {
@@ -697,6 +802,8 @@ pub struct RefView {
     pub kind: RefKind,
     pub is_definition: bool,
     pub text: String,
+    /// A name occurrence. Scope/type resolution is not available.
+    pub evidence: EvidenceStrength,
 }
 
 /// A declaration definition enriched for humans and agents.
@@ -711,6 +818,8 @@ pub struct DefinitionView {
     pub signature: String,
     pub is_public: bool,
     pub uid: String,
+    /// Parser-confirmed declaration.
+    pub evidence: EvidenceStrength,
 }
 
 /// A declaration in a context pack.
@@ -735,6 +844,8 @@ pub struct ContextItem {
     pub end_line: u32,
     pub role: FileRole,
     pub reasons: Vec<String>,
+    /// Parallel to `reasons`; the strength of each rationale.
+    pub reason_evidence: Vec<EvidenceStrength>,
     /// Ranking score; higher is more relevant. Deterministic for a fixed index.
     pub score: u32,
     /// Estimated tokens in `text`.
@@ -840,6 +951,8 @@ pub struct ContextCoverage {
 pub struct RefCoverage {
     pub reference_semantics: String,
     pub files_indexed: usize,
+    pub files_degraded: usize,
+    pub files_skipped: usize,
     pub refs_indexed: usize,
     pub symbols_indexed: usize,
     pub notes: Vec<String>,
@@ -864,6 +977,7 @@ pub struct RefsResponse {
     pub counts: RefCounts,
     pub sites: Vec<RefView>,
     pub sites_truncated: bool,
+    pub evidence: EvidenceSummary,
     pub coverage: RefCoverage,
 }
 
@@ -873,6 +987,8 @@ pub struct ImpactFile {
     pub path: String,
     pub role: FileRole,
     pub refs: usize,
+    /// Aggregated lexical references to the symbol name.
+    pub evidence: EvidenceStrength,
 }
 
 /// `alain impact` / MCP `impact` response.
@@ -884,6 +1000,7 @@ pub struct ImpactResponse {
     pub tests: Vec<ImpactFile>,
     pub counts: RefCounts,
     pub no_references: bool,
+    pub evidence: EvidenceSummary,
     pub coverage: RefCoverage,
 }
 
@@ -896,6 +1013,7 @@ pub struct ExplainResponse {
     pub consumers: Vec<ImpactFile>,
     pub tests: Vec<ImpactFile>,
     pub history: Vec<CommitView>,
+    pub evidence: EvidenceSummary,
     pub summary: String,
     pub coverage: RefCoverage,
 }
@@ -947,6 +1065,7 @@ pub struct ContextResponse {
     pub items: Vec<ContextItem>,
     pub stats: ContextStats,
     pub changed: ChangedSummary,
+    pub evidence: EvidenceSummary,
     pub coverage: ContextCoverage,
     pub omitted: Vec<OmittedItem>,
     pub summary: String,

@@ -8,8 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use alain_core::{
-    AuthorSummary, CodeOwnerMatch, DefinitionView, HistoryPullRequest, Index, OwnersCoverage,
-    OwnersResponse, WhyCommit, WhyCoverage, WhyPullRequest, WhyResponse,
+    AuthorSummary, CodeOwnerMatch, DefinitionView, EvidenceStrength, EvidenceSummary,
+    HistoryDiscussion, HistoryPullRequest, Index, OwnersCoverage, OwnersResponse, WhyCommit,
+    WhyCoverage, WhyPullRequest, WhyResponse,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use globset::{GlobBuilder, GlobMatcher};
@@ -179,6 +180,7 @@ pub fn owners(root: &Path, path: &str) -> Result<OwnersResponse> {
             pattern: rule.pattern.clone(),
             owners: rule.owners.clone(),
             selected: Some(*index) == selected_index,
+            evidence: EvidenceStrength::Confirmed,
         })
         .collect();
     let codeowners = selected_index
@@ -221,12 +223,19 @@ pub fn owners(root: &Path, path: &str) -> Result<OwnersResponse> {
             commits_scanned
         )
     };
+    let evidence = EvidenceSummary::counts(
+        codeowners_matches.len() + authors.len(),
+        0,
+        0,
+        usize::from(codeowners_file.is_none()) + usize::from(history_error),
+    );
     Ok(OwnersResponse {
         path,
         codeowners_file: codeowners_file.clone(),
         codeowners_matches,
         codeowners,
         authors: authors.clone(),
+        evidence,
         summary,
         coverage: OwnersCoverage {
             codeowners_file,
@@ -257,6 +266,34 @@ fn truncate_body(body: Option<String>) -> (Option<String>, bool) {
     }
 }
 
+const WHY_DISCUSSION_LIMIT: usize = 8;
+
+fn why_discussions(
+    pr: &HistoryPullRequest,
+    paths: &BTreeSet<String>,
+) -> (Vec<HistoryDiscussion>, bool) {
+    let relevant: Vec<HistoryDiscussion> = pr
+        .discussions
+        .iter()
+        .filter(|comment| {
+            comment
+                .path
+                .as_ref()
+                .map(|path| {
+                    paths.iter().any(|resolved| {
+                        path == resolved || path.starts_with(&format!("{resolved}/"))
+                    })
+                })
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
+    let truncated = pr.discussions_truncated || relevant.len() > WHY_DISCUSSION_LIMIT;
+    let mut discussions = relevant;
+    discussions.truncate(WHY_DISCUSSION_LIMIT);
+    (discussions, truncated)
+}
+
 /// Explain why a path or declaration exists by returning git evidence for its
 /// file/path history, inferred PRs, and local ownership.
 pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<WhyResponse> {
@@ -283,6 +320,7 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
     }
 
     let history_index = history::load(root).ok();
+    let history_file_exists = root.join(crate::config::HISTORY_FILE).exists();
     let prs: BTreeMap<u64, &HistoryPullRequest> = history_index
         .as_ref()
         .map(|history| {
@@ -310,17 +348,35 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
             if let Some(number) = history::pr_number_from_subject(&commit.subject) {
                 commit.pull_request = prs
                     .get(&number)
-                    .map(|pr| WhyPullRequest {
-                        number,
-                        title: pr.title.clone(),
-                        url: pr.url.clone(),
-                        source: pr.source.clone(),
+                    .map(|pr| {
+                        let (body, body_truncated) = truncate_body(pr.body.clone());
+                        let (discussions, discussions_truncated) = why_discussions(pr, &paths);
+                        WhyPullRequest {
+                            number,
+                            title: pr.title.clone(),
+                            url: pr.url.clone(),
+                            body,
+                            body_truncated,
+                            discussions,
+                            discussions_truncated,
+                            evidence: if pr.source == "github" {
+                                EvidenceStrength::Confirmed
+                            } else {
+                                EvidenceStrength::Inferred
+                            },
+                            source: pr.source.clone(),
+                        }
                     })
                     .or_else(|| {
                         Some(WhyPullRequest {
                             number,
                             title: None,
                             url: None,
+                            body: None,
+                            body_truncated: false,
+                            discussions: Vec::new(),
+                            discussions_truncated: false,
+                            evidence: EvidenceStrength::Inferred,
                             source: "subject".to_string(),
                         })
                     });
@@ -332,13 +388,21 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
     let mut notes = vec![
         "History is from git log for the resolved file or directory, not line-level blame.".to_string(),
         "Commit messages are evidence of intent; they do not prove a line's current purpose.".to_string(),
-        "PR metadata comes from merge/squash commit subjects and, when present, the local history index. Review comments and issue bodies are not included.".to_string(),
+        "PR metadata, descriptions and review metadata come from the local history index when it was built with --fetch-prs; otherwise PR numbers are inferred from commit subjects.".to_string(),
+        "PR descriptions and review/conversation comments are shown when the history index was built with --fetch-prs; GitHub is a direct record, while inferred PRs have no comments.".to_string(),
     ];
     if history_index.is_none() {
-        notes.push(
-            "No local history index found; PR links are inferred from commit subjects only."
-                .to_string(),
-        );
+        if history_file_exists {
+            notes.push(
+                "A history index exists but could not be loaded (old format or unreadable); rebuild it with `alain history index`."
+                    .to_string(),
+            );
+        } else {
+            notes.push(
+                "No local history index found; PR links are inferred from commit subjects only."
+                    .to_string(),
+            );
+        }
     }
     let pr_count = commits
         .iter()
@@ -356,6 +420,21 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
         pr_count,
         owner_count
     );
+    let mut evidence = EvidenceSummary::counts(commits.len() + definitions.len(), 0, 0, 0);
+    for commit in &commits {
+        if let Some(pr) = &commit.pull_request {
+            match pr.evidence {
+                EvidenceStrength::Confirmed => evidence.confirmed += 1,
+                EvidenceStrength::Lexical => evidence.lexical += 1,
+                EvidenceStrength::Inferred => evidence.inferred += 1,
+                EvidenceStrength::Unknown => evidence.unknown += 1,
+            }
+            evidence.confirmed += pr.discussions.len();
+        }
+    }
+    for owner in &path_owners {
+        evidence.add(&owner.evidence);
+    }
     Ok(WhyResponse {
         target: target.to_string(),
         kind: kind.to_string(),
@@ -363,6 +442,7 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
         definitions,
         commits,
         owners: path_owners,
+        evidence,
         summary,
         coverage: WhyCoverage {
             history_scope: history_scope.to_string(),
@@ -371,4 +451,51 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
             notes,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alain_core::{EvidenceStrength, HistoryPullRequest};
+
+    fn comment(path: Option<&str>, body: &str) -> HistoryDiscussion {
+        HistoryDiscussion {
+            kind: "review".to_string(),
+            author: Some("alice".to_string()),
+            body: body.to_string(),
+            body_truncated: false,
+            path: path.map(str::to_string),
+            line: path.map(|_| 1),
+            created_at: None,
+            url: None,
+            evidence: EvidenceStrength::Confirmed,
+        }
+    }
+
+    #[test]
+    fn why_discussions_keep_the_resolved_path_and_conversation() {
+        let mut pr = HistoryPullRequest::from_local_ref(7, "head".to_string());
+        pr.discussions = vec![
+            comment(Some("src/retry.ts"), "retry guard"),
+            comment(Some("src/other.ts"), "other file"),
+            comment(None, "conversation"),
+        ];
+        let paths: BTreeSet<String> = ["src/retry.ts".to_string()].into();
+        let (comments, truncated) = why_discussions(&pr, &paths);
+        assert!(!truncated);
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].path.as_deref(), Some("src/retry.ts"));
+        assert_eq!(comments[1].path, None);
+    }
+
+    #[test]
+    fn why_discussions_are_bounded() {
+        let mut pr = HistoryPullRequest::from_local_ref(7, "head".to_string());
+        pr.discussions = (0..12)
+            .map(|index| comment(None, &format!("comment {index}")))
+            .collect();
+        let (comments, truncated) = why_discussions(&pr, &BTreeSet::new());
+        assert!(truncated);
+        assert_eq!(comments.len(), WHY_DISCUSSION_LIMIT);
+    }
 }

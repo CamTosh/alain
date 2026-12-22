@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Added a four-level evidence model across the protocol: `confirmed`, `lexical`,
+  `inferred` and `unknown`. Every relationship-bearing response carries an
+  `evidence` summary and legend; context reasons have parallel `reason_evidence`;
+  definitions, reference sites, impact files, PRs, comments, CODEOWNERS and
+  authors carry per-item strengths.
+- `why` now exposes PR descriptions and bounded review/conversation comments
+  from the history index, filtered to the resolved paths, plus per-item evidence
+  strengths. `history search` searches discussion bodies.
+- `alain history index --fetch-prs` fetches PR descriptions and bounded review
+  and conversation comments; history format is now 2 and requires a rebuild.
+- Added `files_degraded` and `files_skipped` to reference/impact coverage and
+  evidence summaries.
+
 ## v0.1.0 — 2026-12-22
 
 - Removed the in-tree `vendor/` tree; semantic parsing and diffing now use the

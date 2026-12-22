@@ -138,7 +138,7 @@ fn handle(server: &mut Server, message: Value) -> Option<Value> {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "alain", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration. Use changed(...) for semantic diffs. Use why(target=...) for commit/PR history and owners(path=...) for CODEOWNERS and git authors. Call refresh after editing files so the warm index is current. Use history_search for prior commits and pull requests after the history index is built. Tool output defaults to JSON; pass format=toon for token efficiency or format=text for human-readable text."
+            "instructions": "Use context(task=...) before reading code. Use refs/impact before editing a declaration, but treat lexical name matches as unresolved: read the evidence labels. Use changed(...) for semantic diffs. Use why(target=...) for commits, PR descriptions, review comments and owners(path=...) for CODEOWNERS and git authors; PR memory requires `alain history index --fetch-prs`. Call refresh after editing files, or run `alain watch`, so the warm index is current. Use history_search for prior commits and pull requests after the history index is built. Tool output defaults to JSON; pass format=toon for token efficiency or format=text for human-readable text."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -475,7 +475,7 @@ fn tools() -> Vec<Value> {
     let refs = tool_with_properties(
         json!({
             "name": "refs",
-            "description": "Find references to a declaration. Sites are classified code, comment, string or doc. The index is lexical; same-named declarations share sites and missing references are a bounded result, not proof.",
+            "description": "Find references to a declaration. Sites are classified code, comment, string or doc and labelled lexical; same-named declarations share sites and missing references are a bounded result, not proof. Definitions are parser-confirmed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -490,7 +490,7 @@ fn tools() -> Vec<Value> {
     let impact = tool_with_properties(
         json!({
             "name": "impact",
-            "description": "Blast radius for a declaration: definitions, consumer files and test files, with reference counts.",
+            "description": "Lexical blast radius for a declaration: parser-confirmed definitions, lexically matched consumer/test files, reference counts and evidence strength.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -504,7 +504,7 @@ fn tools() -> Vec<Value> {
     let explain = tool_with_properties(
         json!({
             "name": "explain",
-            "description": "Explain a declaration: definitions, reference counts, consumer/test files and recent commits touching its file.",
+            "description": "Explain a declaration: parser-confirmed definitions, lexical reference counts, consumer/test files, recent commits touching its file and evidence strength.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -526,7 +526,7 @@ fn tools() -> Vec<Value> {
     let history_search = tool_with_properties(
         json!({
             "name": "history_search",
-            "description": "Search the full-history index across commit messages, authors, changed files, refs and pull requests. Requires `alain history index` to have been run. Empty query lists the latest commits/PRs.",
+            "description": "Search the full-history index across commit messages, authors, changed files, refs, pull requests and fetched review comments. Requires `alain history index` to have been run. Empty query lists the latest commits/PRs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -540,7 +540,7 @@ fn tools() -> Vec<Value> {
     let why = tool_with_properties(
         json!({
             "name": "why",
-            "description": "Explain why a path or declaration exists: recent commits and authors, inferred PR links, CODEOWNERS and historical ownership. History is file/path-level and states its coverage.",
+            "description": "Explain why a path or declaration exists: recent commits and authors, PR descriptions and review/conversation comments when fetched, CODEOWNERS and historical ownership, with per-item evidence strength. History is file/path-level and states its coverage.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -555,7 +555,7 @@ fn tools() -> Vec<Value> {
     let owners = tool_with_properties(
         json!({
             "name": "owners",
-            "description": "Resolve CODEOWNERS and historical git authors for a path. This is declared policy plus historical evidence, not a current team roster.",
+            "description": "Resolve CODEOWNERS and historical git authors for a path, with evidence strength. This is declared policy plus historical evidence, not a current team roster.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -28,7 +28,10 @@ alain context "fix retry billing" --json
 
 Read the returned declarations first. Use `refs` or `impact` before changing a
 signature. The `reasons` array is the evidence: changed declaration, call site,
-test, task match or diff hunk.
+test, task match or diff hunk. Every reason has a parallel `reason_evidence`
+strength; item and response evidence labels are **confirmed**, **lexical**,
+**inferred** or **unknown**. A lexical reference is a name match, not a
+resolved declaration.
 
 ## While you work
 
@@ -46,6 +49,9 @@ test, task match or diff hunk.
 - For rationale and ownership, use `alain why <path|symbol>` and
   `alain owners <path>`. History is file/path-level; owners are CODEOWNERS plus
   historical git authors, not a current team roster. Report their coverage.
+- If PR memory matters, build the history index with `--fetch-prs`; it fetches
+  PR descriptions and review/conversation comments. Never present inferred PR
+  links or commit messages as reviewed rationale.
 
 ## Working on Alain itself
 
@@ -53,7 +59,9 @@ test, task match or diff hunk.
   `cargo clippy --workspace --all-targets -- -D warnings`.
 - No network, LLM or embedding calls on the default engine path; the explicit
   `--fetch-prs` history path is the only network exception.
-- Every response needs coverage; every context item needs reasons.
+- Every response needs coverage; every context item needs reasons with evidence
+  strengths.
+- Never label a lexical name match as confirmed resolution.
 - Parser/diff behaviour belongs to the cdiff crates (`sd-*` from crates.io). Do
   not silently fork parser semantics; change cdiff upstream and bump the
   dependency.

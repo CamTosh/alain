@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use alain_core::{ContextRequest, RevisionSpec};
+use alain_core::{ContextRequest, EvidenceStrength, RevisionSpec};
 use alain_engine::Repo;
 use tempfile::TempDir;
 
@@ -103,8 +103,26 @@ fn index_search_refs_and_impact_work_on_a_real_repo() {
         .sites
         .iter()
         .any(|site| site.path == "tests/retry.test.ts"));
+    assert!(refs
+        .definitions
+        .iter()
+        .all(|definition| definition.evidence == EvidenceStrength::Confirmed));
+    assert!(refs
+        .sites
+        .iter()
+        .all(|site| site.evidence == EvidenceStrength::Lexical));
+    assert!(refs.evidence.lexical >= refs.counts.code);
+    assert!(refs.coverage.files_skipped >= 1);
 
     let impact = repo.impact(&index, "retryPayment").unwrap();
+    assert!(impact
+        .definitions
+        .iter()
+        .all(|definition| definition.evidence == EvidenceStrength::Confirmed));
+    assert!(impact
+        .consumers
+        .iter()
+        .all(|file| file.evidence == EvidenceStrength::Lexical));
     assert!(impact
         .consumers
         .iter()
@@ -142,6 +160,13 @@ export function chargeCard(amount: number) {
     };
     let first = repo.context(&index, &request).unwrap();
     let second = repo.context(&index, &request).unwrap();
+    assert!(first
+        .items
+        .iter()
+        .all(|item| item.reasons.len() == item.reason_evidence.len()));
+    assert!(
+        first.evidence.lexical > 0 || first.evidence.confirmed > 0 || first.evidence.inferred > 0
+    );
 
     assert_eq!(
         serde_json::to_string(&first).unwrap(),
@@ -395,6 +420,13 @@ fn sharded_task_matching_is_deterministic_for_large_indexes() {
     };
     let first = repo.context(&index, &request).unwrap();
     let second = repo.context(&index, &request).unwrap();
+    assert!(first
+        .items
+        .iter()
+        .all(|item| item.reasons.len() == item.reason_evidence.len()));
+    assert!(
+        first.evidence.lexical > 0 || first.evidence.confirmed > 0 || first.evidence.inferred > 0
+    );
     assert!(!first.items.is_empty());
     assert_eq!(
         serde_json::to_string(&first).unwrap(),

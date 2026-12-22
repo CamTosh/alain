@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::DefinitionView;
+use crate::history::HistoryDiscussion;
+use crate::model::{DefinitionView, EvidenceStrength, EvidenceSummary};
 
 /// A CODEOWNERS rule that matched a path.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -12,6 +13,8 @@ pub struct CodeOwnerMatch {
     pub owners: Vec<String>,
     /// True for the last matching rule, which is the effective owner set.
     pub selected: bool,
+    /// A declared CODEOWNERS policy record.
+    pub evidence: EvidenceStrength,
 }
 
 /// A person who has changed a path, with the evidence from git history.
@@ -22,6 +25,8 @@ pub struct AuthorSummary {
     pub commits: usize,
     /// ISO author date of the most recent commit by this person.
     pub last_date: String,
+    /// A historical git authorship record; not a current team roster.
+    pub evidence: EvidenceStrength,
 }
 
 /// Coverage and limits for an ownership answer.
@@ -45,6 +50,7 @@ pub struct OwnersResponse {
     pub codeowners: Vec<String>,
     /// Historical authors, most frequent first. This is not a current team roster.
     pub authors: Vec<AuthorSummary>,
+    pub evidence: EvidenceSummary,
     pub summary: String,
     pub coverage: OwnersCoverage,
 }
@@ -57,8 +63,17 @@ pub struct WhyPullRequest {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// PR description from the local history index, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub body_truncated: bool,
+    /// Review and conversation comments, filtered to the resolved paths when available.
+    pub discussions: Vec<HistoryDiscussion>,
+    pub discussions_truncated: bool,
     /// `github`, `inferred-merge`, `inferred-squash` or `subject`.
     pub source: String,
+    /// `confirmed` for GitHub metadata; `inferred` for subject-derived links.
+    pub evidence: EvidenceStrength,
 }
 
 /// One commit in a `why` answer.
@@ -76,6 +91,8 @@ pub struct WhyCommit {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<WhyPullRequest>,
+    /// A git commit that touched this path.
+    pub evidence: EvidenceStrength,
 }
 
 /// Coverage and limits for a why answer.
@@ -99,6 +116,7 @@ pub struct WhyResponse {
     pub commits: Vec<WhyCommit>,
     /// Ownership evidence for each resolved path.
     pub owners: Vec<OwnersResponse>,
+    pub evidence: EvidenceSummary,
     pub summary: String,
     pub coverage: WhyCoverage,
 }

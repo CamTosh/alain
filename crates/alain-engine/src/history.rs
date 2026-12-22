@@ -8,7 +8,7 @@
 //! Semantic change detection remains on demand through cdiff; this index stores
 //! commit metadata, changed files, refs and pull requests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -18,8 +18,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use alain_core::text::search_terms;
 use alain_core::{
-    HistoryCommit, HistoryCommitHit, HistoryFileChange, HistoryIndex, HistoryPullRequest,
-    HistoryPullRequestHit, HistoryRef, HistorySearchResponse,
+    HistoryCommit, HistoryCommitHit, HistoryDiscussion, HistoryFileChange, HistoryIndex,
+    HistoryPullRequest, HistoryPullRequestHit, HistoryRef, HistorySearchResponse,
 };
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -222,6 +222,8 @@ fn infer_pr_from_commit(
                     updated_at: Some(commit.committed_at.clone()),
                     merged_at: Some(commit.committed_at.clone()),
                     body: None,
+                    discussions: Vec::new(),
+                    discussions_truncated: false,
                     source: "inferred-merge".to_string(),
                 },
             ));
@@ -249,6 +251,8 @@ fn infer_pr_from_commit(
                     } else {
                         Some(commit.body.clone())
                     },
+                    discussions: Vec::new(),
+                    discussions_truncated: false,
                     source: "inferred-squash".to_string(),
                 },
             ));
@@ -432,11 +436,145 @@ fn github_prs(root: &Path) -> Result<Vec<HistoryPullRequest>> {
                 updated_at: text("updated_at"),
                 merged_at,
                 body: text("body"),
+                discussions: Vec::new(),
+                discussions_truncated: false,
                 source: "github".to_string(),
             });
         }
     }
     Ok(prs)
+}
+
+const DISCUSSION_LIMIT: usize = 20;
+const DISCUSSION_BODY_LIMIT: usize = 2000;
+
+fn truncated_discussion_body(body: &str) -> (String, bool) {
+    let mut chars = body.chars();
+    let text: String = chars.by_ref().take(DISCUSSION_BODY_LIMIT).collect();
+    (text, chars.next().is_some())
+}
+
+fn pr_number_from_url(url: &str) -> Option<u64> {
+    url.rsplit('/').next()?.parse().ok()
+}
+
+fn parse_discussions(
+    pages: &serde_json::Value,
+    kind: &str,
+    known_prs: &BTreeSet<u64>,
+    url_key: &str,
+    by_pr: &mut BTreeMap<u64, Vec<HistoryDiscussion>>,
+) -> usize {
+    let mut count = 0;
+    let Some(pages) = pages.as_array() else {
+        return 0;
+    };
+    for page in pages {
+        let Some(items) = page.as_array() else {
+            continue;
+        };
+        for item in items {
+            let Some(number) = item
+                .get(url_key)
+                .and_then(serde_json::Value::as_str)
+                .and_then(pr_number_from_url)
+            else {
+                continue;
+            };
+            if !known_prs.contains(&number) {
+                continue;
+            }
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            let nested = |parent: &str, key: &str| {
+                item.get(parent)
+                    .and_then(|value| value.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            let body = text("body").unwrap_or_default();
+            if body.trim().is_empty() {
+                continue;
+            }
+            let (body, body_truncated) = truncated_discussion_body(&body);
+            by_pr.entry(number).or_default().push(HistoryDiscussion {
+                kind: kind.to_string(),
+                author: nested("user", "login"),
+                body,
+                body_truncated,
+                path: text("path"),
+                line: item
+                    .get("line")
+                    .and_then(serde_json::Value::as_u64)
+                    .or_else(|| {
+                        item.get("original_line")
+                            .and_then(serde_json::Value::as_u64)
+                    })
+                    .map(|line| line as u32),
+                created_at: text("created_at"),
+                url: text("html_url"),
+                evidence: alain_core::EvidenceStrength::Confirmed,
+            });
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Fetch review and conversation comments for the known pull requests.
+fn github_discussions(
+    root: &Path,
+    known_prs: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, (Vec<HistoryDiscussion>, bool)>> {
+    if known_prs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let slug = if let Some(slug) = github_slug(root) {
+        slug
+    } else {
+        let slug = gh(
+            root,
+            &[
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner",
+                "-q",
+                ".nameWithOwner",
+            ],
+        )?;
+        String::from_utf8_lossy(&slug).trim().to_string()
+    };
+    let review_path = format!("repos/{slug}/pulls/comments?per_page=100");
+    let conversation_path = format!("repos/{slug}/issues/comments?per_page=100");
+    let review: serde_json::Value =
+        serde_json::from_slice(&gh(root, &["api", "--paginate", "--slurp", &review_path])?)
+            .with_context(|| format!("failed to parse review comments for {slug}"))?;
+    let conversation: serde_json::Value = serde_json::from_slice(&gh(
+        root,
+        &["api", "--paginate", "--slurp", &conversation_path],
+    )?)
+    .with_context(|| format!("failed to parse PR conversation comments for {slug}"))?;
+    let mut by_pr: BTreeMap<u64, Vec<HistoryDiscussion>> = BTreeMap::new();
+    parse_discussions(&review, "review", known_prs, "pull_request_url", &mut by_pr);
+    parse_discussions(
+        &conversation,
+        "conversation",
+        known_prs,
+        "issue_url",
+        &mut by_pr,
+    );
+    let mut bounded = BTreeMap::new();
+    for (number, mut comments) in by_pr {
+        comments.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+        let truncated = comments.len() > DISCUSSION_LIMIT;
+        comments.truncate(DISCUSSION_LIMIT);
+        bounded.insert(number, (comments, truncated));
+    }
+    Ok(bounded)
 }
 
 fn fetch_missing_pr_objects(
@@ -515,6 +653,12 @@ fn merge_pr(local: Option<HistoryPullRequest>, github: HistoryPullRequest) -> Hi
         updated_at: github.updated_at.or(local.updated_at),
         merged_at: github.merged_at.or(local.merged_at),
         body: github.body.or(local.body),
+        discussions: if github.discussions.is_empty() {
+            local.discussions
+        } else {
+            github.discussions
+        },
+        discussions_truncated: github.discussions_truncated || local.discussions_truncated,
         source: github.source,
         number: github.number,
     }
@@ -789,7 +933,15 @@ pub fn build_with_progress(
         if let Some(progress) = progress {
             progress.emit(ProgressEvent::PullRequestsFinding);
         }
-        let github = github_prs(root)?;
+        let mut github = github_prs(root)?;
+        let known_prs: BTreeSet<u64> = github.iter().map(|pr| pr.number).collect();
+        let mut discussions = github_discussions(root, &known_prs)?;
+        for pr in &mut github {
+            if let Some((comments, truncated)) = discussions.remove(&pr.number) {
+                pr.discussions = comments;
+                pr.discussions_truncated = truncated;
+            }
+        }
         let remaining_missing = fetch_missing_pr_objects(root, &github, &mut warnings);
         for pr in github {
             if let Some(head) = &pr.head_oid {
@@ -1017,6 +1169,9 @@ fn score_pr(pr: &HistoryPullRequest, query_lower: &str, terms: &[String]) -> Opt
     if let Some(body) = &pr.body {
         score += score_text(&body.to_ascii_lowercase(), query_lower, terms) / 4;
     }
+    for discussion in &pr.discussions {
+        score += score_text(&discussion.body.to_ascii_lowercase(), query_lower, terms) / 8;
+    }
     if let Some(author) = &pr.author {
         score += score_text(&author.to_ascii_lowercase(), query_lower, terms) / 3;
     }
@@ -1174,6 +1329,64 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn review_and_conversation_comments_attach_to_known_prs() {
+        let review = serde_json::json!([[
+            {
+                "pull_request_url": "https://api.github.com/repos/o/r/pulls/7",
+                "user": {"login": "alice"},
+                "body": "Please keep the retry guard.",
+                "path": "src/retry.ts",
+                "line": 12,
+                "created_at": "2026-01-01T00:00:00Z",
+                "html_url": "https://github.com/o/r/pull/7#discussion_r1"
+            },
+            {
+                "pull_request_url": "https://api.github.com/repos/o/r/pulls/99",
+                "user": {"login": "bob"},
+                "body": "Not a known PR in this index.",
+                "path": "src/other.ts",
+                "line": 2
+            }
+        ]]);
+        let conversation = serde_json::json!([[
+            {
+                "issue_url": "https://api.github.com/repos/o/r/issues/7",
+                "user": {"login": "carol"},
+                "body": "This is the merge conversation.",
+                "created_at": "2026-01-02T00:00:00Z",
+                "html_url": "https://github.com/o/r/pull/7#issuecomment-1"
+            },
+            {
+                "issue_url": "https://api.github.com/repos/o/r/issues/8",
+                "user": {"login": "dave"},
+                "body": "An issue, not a pull request."
+            }
+        ]]);
+        let known: BTreeSet<u64> = [7].into_iter().collect();
+        let mut by_pr = BTreeMap::new();
+        parse_discussions(&review, "review", &known, "pull_request_url", &mut by_pr);
+        parse_discussions(
+            &conversation,
+            "conversation",
+            &known,
+            "issue_url",
+            &mut by_pr,
+        );
+        assert_eq!(by_pr.len(), 1);
+        let comments = by_pr.get(&7).unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_eq!(
+            comments[0].evidence,
+            alain_core::EvidenceStrength::Confirmed
+        );
+        assert_eq!(comments[0].path.as_deref(), Some("src/retry.ts"));
+        assert_eq!(comments[0].line, Some(12));
+        assert_eq!(comments[1].kind, "conversation");
+        assert!(comments[1].path.is_none());
+        assert!(!by_pr.contains_key(&8));
     }
 
     #[test]

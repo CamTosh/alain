@@ -11,7 +11,8 @@ use std::path::Path;
 use alain_core::{
     estimate_tokens, task_terms, ChangedFileSummary, ChangedSummary, ChangedSymbolSummary,
     ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
-    FileRole, Index, IndexedSymbol, OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
+    EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol, OmittedItem, ParseState,
+    ResolvedRevision, RevisionSpec,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -384,7 +385,7 @@ struct Candidate {
     symbol_id: Option<u32>,
     start_line: u32,
     end_line: u32,
-    reasons: BTreeSet<String>,
+    reasons: BTreeMap<String, EvidenceStrength>,
     score: u32,
     is_changed: bool,
     is_test: bool,
@@ -398,10 +399,11 @@ impl Candidate {
         symbol: &IndexedSymbol,
         score: u32,
         reason: String,
+        evidence: EvidenceStrength,
     ) -> Option<Self> {
         let file = index.file(symbol.file_id)?;
-        let mut reasons = BTreeSet::new();
-        reasons.insert(reason);
+        let mut reasons = BTreeMap::new();
+        reasons.insert(reason, evidence);
         Some(Self {
             id: format!("sym:{}", symbol.id),
             path: file.path.clone(),
@@ -424,10 +426,11 @@ impl Candidate {
         anchor: u32,
         score: u32,
         reason: String,
+        evidence: EvidenceStrength,
     ) -> Option<Self> {
         let file = index.file(file_id)?;
-        let mut reasons = BTreeSet::new();
-        reasons.insert(reason);
+        let mut reasons = BTreeMap::new();
+        reasons.insert(reason, evidence);
         Some(Self {
             id: format!("file:{file_id}"),
             path: file.path.clone(),
@@ -445,7 +448,16 @@ impl Candidate {
     }
 
     fn merge(&mut self, other: Candidate) {
-        self.reasons.extend(other.reasons);
+        for (reason, strength) in other.reasons {
+            self.reasons
+                .entry(reason)
+                .and_modify(|existing| {
+                    if evidence_rank(strength) > evidence_rank(*existing) {
+                        *existing = strength;
+                    }
+                })
+                .or_insert(strength);
+        }
         self.score = self.score.max(other.score);
         self.is_changed |= other.is_changed;
         self.is_test |= other.is_test;
@@ -453,6 +465,15 @@ impl Candidate {
         if other.anchor > 0 && self.anchor == 0 {
             self.anchor = other.anchor;
         }
+    }
+}
+
+fn evidence_rank(strength: EvidenceStrength) -> u8 {
+    match strength {
+        EvidenceStrength::Confirmed => 4,
+        EvidenceStrength::Lexical => 3,
+        EvidenceStrength::Inferred => 2,
+        EvidenceStrength::Unknown => 1,
     }
 }
 
@@ -516,14 +537,16 @@ fn add_consumers(
             } else {
                 format!("call site of {}", symbol.name)
             };
-            let mut candidate = Candidate::for_symbol(index, enclosing, score, reason);
+            let mut candidate =
+                Candidate::for_symbol(index, enclosing, score, reason, EvidenceStrength::Lexical);
             if let Some(candidate) = candidate.as_mut() {
                 candidate.is_changed = false;
                 candidate.references = code_ref_count(index, enclosing);
                 candidate.anchor = site.line;
-                candidate
-                    .reasons
-                    .insert(format!("{} at {}:{}", symbol.name, file.path, site.line));
+                candidate.reasons.insert(
+                    format!("{} at {}:{}", symbol.name, file.path, site.line),
+                    EvidenceStrength::Lexical,
+                );
             }
             merge_candidate(candidates, candidate);
         } else if file.role.is_test()
@@ -539,7 +562,14 @@ fn add_consumers(
             } else {
                 format!("file referencing {}", symbol.name)
             };
-            let mut candidate = Candidate::for_file(index, site.file_id, site.line, score, reason);
+            let mut candidate = Candidate::for_file(
+                index,
+                site.file_id,
+                site.line,
+                score,
+                reason,
+                EvidenceStrength::Lexical,
+            );
             if let Some(candidate) = candidate.as_mut() {
                 candidate.references = 1;
             }
@@ -677,7 +707,13 @@ fn add_task_matches(
             .map(|(_, term)| term.as_str())
             .collect();
         let reason = format!("matches task: {}", matched_terms.join(", "));
-        let mut candidate = Candidate::for_symbol(index, symbol, score + 30, reason);
+        let mut candidate = Candidate::for_symbol(
+            index,
+            symbol,
+            score + 30,
+            reason,
+            EvidenceStrength::Inferred,
+        );
         if let Some(candidate) = candidate.as_mut() {
             candidate.references = code_ref_count(index, symbol);
         }
@@ -710,6 +746,7 @@ fn add_diff_overlaps(
                     symbol,
                     900,
                     "diff hunk overlaps declaration".to_string(),
+                    EvidenceStrength::Lexical,
                 );
                 if let Some(candidate) = candidate.as_mut() {
                     candidate.is_changed = true;
@@ -727,6 +764,7 @@ fn add_diff_overlaps(
                 anchor,
                 700,
                 "diff hunk without a parsed declaration".to_string(),
+                EvidenceStrength::Lexical,
             );
             if let Some(candidate) = candidate.as_mut() {
                 candidate.is_changed = true;
@@ -756,7 +794,7 @@ fn context_item_cost(
     start: u32,
     end: u32,
     symbol: Option<&ContextSymbol>,
-    reasons: &BTreeSet<String>,
+    reasons: &BTreeMap<String, EvidenceStrength>,
     text: &str,
 ) -> usize {
     let mut header = format!("{path}:{start}-{end}");
@@ -766,7 +804,7 @@ fn context_item_cost(
         header.push(' ');
         header.push_str(&symbol.signature);
     }
-    for reason in reasons {
+    for reason in reasons.keys() {
         header.push(' ');
         header.push_str(reason);
     }
@@ -861,6 +899,7 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
                 symbol,
                 1_000,
                 format!("changed: {} {}", info.change, info.kind),
+                EvidenceStrength::Confirmed,
             );
             if let Some(candidate) = candidate.as_mut() {
                 candidate.is_changed = true;
@@ -908,7 +947,14 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
         } else {
             "changed file (no parsed declaration)".to_string()
         };
-        let mut candidate = Candidate::for_file(index, file_id, anchor, 700, reason);
+        let mut candidate = Candidate::for_file(
+            index,
+            file_id,
+            anchor,
+            700,
+            reason,
+            EvidenceStrength::Confirmed,
+        );
         if let Some(candidate) = candidate.as_mut() {
             candidate.is_changed = true;
         }
@@ -1020,6 +1066,7 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
             continue;
         }
         used_tokens += cost;
+        let (reasons, reason_evidence) = candidate.reasons.into_iter().unzip();
         items.push(ContextItem {
             id: candidate.id,
             path: candidate.path,
@@ -1027,7 +1074,8 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
             start_line: start,
             end_line: end,
             role: file.role,
-            reasons: candidate.reasons.into_iter().collect(),
+            reasons,
+            reason_evidence,
             score: candidate.score,
             tokens: cost,
             is_changed: candidate.is_changed,
@@ -1118,6 +1166,12 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
         notes,
     };
 
+    let mut evidence = EvidenceSummary::from_strengths(
+        items
+            .iter()
+            .flat_map(|item| item.reason_evidence.iter().copied()),
+    );
+    evidence.unknown += coverage.changed_files_unparsed;
     let human_summary = format!(
         "{} files · {} symbols · {} tests · {} / {} estimated tokens · {} changed symbols",
         stats.files,
@@ -1135,6 +1189,7 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
         items,
         stats,
         changed: summary,
+        evidence,
         coverage,
         omitted,
         summary: human_summary,

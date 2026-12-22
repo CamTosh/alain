@@ -19,6 +19,8 @@ tests efficiency.
   or owner?
 - **Provenance.** Is every claim tied to a commit, CODEOWNERS rule, source file
   or coverage note rather than an unsupported summary?
+- **Evidence strength.** Are confirmed, lexical, inferred and unknown relations
+  labelled per item, and does no lexical name match masquerade as resolved?
 - **Coverage.** Does the answer say what was not indexed, what history is not
   available and what scope the result covers?
 - **Determinism.** The same repository snapshot and request must produce the same
@@ -59,6 +61,8 @@ A canary is a regression alarm for a reviewed pack, not a quality score.
 | Full local history index | implemented and tested |
 | CODEOWNERS + git authors | implemented as `alain owners` |
 | Why-history with commits, authors and inferred PRs | implemented as `alain why` |
+| Confirmed / lexical / inferred / unknown evidence | implemented across responses |
+| PR descriptions and review conversations | implemented via `alain history index --fetch-prs` |
 | Correctness benchmark over historical changes | next |
 | Agent-level token comparison | not a product claim |
 | Incremental watcher | `alain watch` reparses changed files and reloads the MCP index |

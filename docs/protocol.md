@@ -57,10 +57,50 @@ reference for third-party bindings. No HTTP endpoint is implemented in v0.1.
 | `json` | MCP default, CLI opt-in | Compact JSON of the typed response. |
 | `toon` | CLI/MCP opt-in | Token-Oriented Object Notation of the same typed response, for model consumption. |
 
-A structured query response (`context`, `refs`, `search`, `impact`, `explain`)
-is deterministic and includes its coverage ledger; index/status summaries carry
-build metadata by design. The choice of encoding never changes the context
-ranking, item set or reasons.
+A structured query response (`context`, `refs`, `search`, `impact`, `explain`,
+`why`, `owners`) is deterministic and includes its coverage ledger; index/status
+summaries carry build metadata by design. The choice of encoding never changes
+the context ranking, item set or reasons.
+
+## Evidence strength
+
+Every relation-bearing response carries an `evidence` summary:
+
+```json
+{
+  "confirmed": 2,
+  "lexical": 17,
+  "inferred": 1,
+  "unknown": 3,
+  "legend": {
+    "confirmed": "Direct parser, git, GitHub or CODEOWNERS record.",
+    "lexical": "Identifier name match without scope or type resolution.",
+    "inferred": "Heuristic link, such as a PR number parsed from a commit subject.",
+    "unknown": "Not covered, unresolved or unavailable; read the coverage ledger."
+  }
+}
+```
+
+The four levels are deliberately distinct:
+
+- **confirmed**: a parser declaration, git path-history record, GitHub metadata
+  record or exact CODEOWNERS rule. It does not mean a code comment is true or a
+  declaration is currently used.
+- **lexical**: an identifier occurrence matched by name. References, callers and
+  tests are lexical because Alain has no type or scope resolver. The same name
+  in two modules can merge.
+- **inferred**: a heuristic such as a PR number parsed from a merge/squash
+  subject, a task match or a path-based link.
+- **unknown**: not covered, not parsed, not resolved or not available. Read the
+  coverage ledger and its skipped examples; an empty reference list is not proof.
+
+Per-item labels: `DefinitionView.evidence`,
+`RefView.evidence`, `ImpactFile.evidence`, `ContextItem.reason_evidence`
+(parallel to `reasons`), `WhyCommit.evidence`, `WhyPullRequest.evidence`,
+`CodeOwnerMatch.evidence`, `AuthorSummary.evidence` and
+`HistoryDiscussion.evidence`. `unknown` counts also include skipped/degraded
+files where the response reports them. The four strength labels are additive to
+the v1 response fields; consumers should preserve them.
 
 ## Revision selectors
 
@@ -100,15 +140,19 @@ Response (`ContextResponse`):
 |---|---|
 | `protocol` | `alain.context/1` |
 | `task`, `budget`, `tokens` | Echo and estimated total of included items |
-| `items` | Ordered `ContextItem`s: id, path, symbol (optional), line range, role, reasons, score, estimated tokens, changed/test flags, reference count, truncated flag, text |
+| `items` | Ordered `ContextItem`s: id, path, symbol (optional), line range, role, reasons, parallel `reason_evidence`, score, estimated tokens, changed/test flags, reference count, truncated flag, text |
 | `stats` | files, declarations, tests, changed files/symbols |
 | `changed` | revision, source (`cdiff`/`diff`/`none`), counts, semantic changes, by-type counts, warnings |
+| `evidence` | counts and legend for confirmed/lexical/inferred/unknown |
 | `coverage` | exact parse/skip/reference ledger and notes |
 | `omitted` | candidates not included because of `max_items` or `budget` |
 | `summary` | Human-readable one-liner |
 
-An item is present only with at least one `reasons` entry. Sources are labelled:
-`cdiff` means semantic change detection; `diff` means lexical hunk overlap.
+An item is present only with at least one `reasons` entry. `reason_evidence` is
+parallel to `reasons`: changed-declaration/file reasons are confirmed,
+references and diff hunks are lexical, task matches are inferred. Sources are
+labelled: `cdiff` means semantic change detection; `diff` means lexical hunk
+overlap.
 
 ## `search`
 
@@ -134,9 +178,9 @@ fallback mode explicitly in a future protocol revision.
 Inputs: `symbol` (required), `limit` (default 100, 0 = unlimited).
 
 Response: `definitions`, `counts` by kind plus definitions, `sites` (path, line,
-column, kind, is_definition, source text), `sites_truncated`, `coverage`.
-Definitions can be multiple; references are lexical and may merge same-named
-declarations.
+column, kind, is_definition, source text, evidence), `sites_truncated`,
+`evidence`, `coverage`. Definitions can be multiple; references are lexical and
+may merge same-named declarations.
 
 ## `changed`
 
@@ -150,15 +194,17 @@ fewer files.
 ## `impact`
 
 Input: `symbol`. Returns definitions, `consumers` (non-test files with code refs,
-sorted by count), `tests` (test files referencing the name), counts, and
-`no_references`. A test file's count includes comments/strings; consumer counts
-use code references only in this version.
+sorted by count), `tests` (test files referencing the name), counts,
+`no_references`, and an evidence summary. A test file's count includes
+comments/strings; consumer counts use code references only in this version. The
+relationship is lexical: a same-named declaration in another module can be
+merged.
 
 ## `explain`
 
 Input: `symbol`. Returns definitions, counts, consumers, tests, the five most
-recent commits touching the first definition's file, a summary and coverage.
-History is git-backed; it is not part of the index.
+recent commits touching the first definition's file, an evidence summary, a
+summary and coverage. History is git-backed; it is not part of the index.
 
 ## `why` and `owners`
 
@@ -167,10 +213,14 @@ These are the local memory tools. They do not call a model or the network.
 - `why`: input `target` (an existing file/directory or declaration name),
   `limit` (recent commits per resolved path, default 10), `format`. Returns the
   resolved paths, definitions (for a symbol), recent commits with author, date,
-  subject, optional body and inferred pull request, per-path `owners` evidence,
-  a summary and `WhyCoverage`. History is file/path-level, not line-level blame.
-  PR titles and URLs use the local history index when it exists; otherwise they
-  are inferred from merge/squash commit subjects.
+  subject, optional body and pull request, per-path `owners` evidence, a summary
+  and `WhyCoverage`. History is file/path-level, not line-level blame. A PR
+  carries its description plus bounded review and conversation comments when
+  the history index was built with `--fetch-prs`; otherwise PR links are
+  inferred from merge/squash commit subjects. Comments are filtered to the
+  resolved paths; conversation comments are always included. The PR fields are
+  `number`, `title`, `url`, `body`, `body_truncated`, `discussions`,
+  `discussions_truncated`, `evidence` and `source`.
 - `owners`: input `path` (an existing file/directory), `format`. Returns the
   CODEOWNERS file, every matching rule with its line and selected flag, the
   effective owners from the last match, historical git authors with commit
@@ -178,8 +228,9 @@ These are the local memory tools. They do not call a model or the network.
 
 Both return actionable errors for a missing path, a path outside the repository
 or an unmatched declaration. CODEOWNERS may be stale; authors are historical
-evidence, not a current team roster. Reviewers, issue trackers and ADRs are not
-included.
+evidence, not a current team roster. PR descriptions and review comments are
+GitHub records, not independent proof of intent. Review approvals, issue
+trackers and ADRs are not included yet.
 
 ## `history_status` and `history_search`
 
@@ -190,7 +241,8 @@ They are local reads and do not rebuild or fetch anything.
   and the history index summary.
 - `history_search`: `query` (empty lists the newest commits/PRs), `limit`
   (default 20, 0 = unlimited), `format`. Searches commit messages, authors,
-  changed file paths, refs and PR metadata.
+  changed file paths, refs and PR metadata including descriptions and review
+  comments.
 - If no history index exists, both return an actionable tool error.
 
 The history index itself is CLI-only: `alain history index [--fetch-prs]`.
@@ -245,6 +297,7 @@ sort.
 ## Conformance checklist for v1 (draft)
 
 - [x] context `tokens <= budget` and at least one reason per item
+- [x] every relationship carries confirmed/lexical/inferred/unknown evidence
 - [x] coverage ledger in every context/refs/impact/explain/search/why/owners response
 - [x] changed source labelled (`cdiff` / `diff` / `none`)
 - [x] exact-first search mode reported

@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use alain_core::{AuthorSummary, CommitView, ResolvedRevision, RevisionSpec, WhyCommit};
+use alain_core::{
+    AuthorSummary, CommitView, EvidenceStrength, ResolvedRevision, RevisionSpec, WhyCommit,
+};
 use anyhow::{anyhow, bail, Context, Result};
 
 pub fn run_git(repo: &Path, args: &[&str]) -> Result<Output> {
@@ -405,6 +407,7 @@ pub fn why_history(repo: &Path, path: &str, limit: usize, follow: bool) -> Resul
             body_truncated: false,
             path: path.to_string(),
             pull_request: None,
+            evidence: EvidenceStrength::Confirmed,
         });
     }
     Ok(commits)
@@ -436,6 +439,7 @@ pub fn authors_for_path(repo: &Path, path: &str, follow: bool) -> Result<Vec<Aut
                 email: email.clone(),
                 commits: 0,
                 last_date: String::new(),
+                evidence: EvidenceStrength::Confirmed,
             });
         entry.commits += 1;
         if fields[2] > entry.last_date.as_str() {

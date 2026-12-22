@@ -9,8 +9,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::EvidenceStrength;
+
 /// Bump when the serialized history layout changes.
-pub const HISTORY_VERSION: u32 = 1;
+pub const HISTORY_VERSION: u32 = 2;
 
 /// One file changed by a commit, as reported by git name-status.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,6 +59,23 @@ pub struct HistoryRef {
     pub kind: String,
 }
 
+/// One PR review or conversation comment from GitHub, bounded for storage.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HistoryDiscussion {
+    /// `review` for an inline code-review comment, `conversation` for an issue comment.
+    pub kind: String,
+    pub author: Option<String>,
+    pub body: String,
+    pub body_truncated: bool,
+    /// File path for an inline review comment.
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub created_at: Option<String>,
+    pub url: Option<String>,
+    /// GitHub is a direct record; comment bodies are not independently verified.
+    pub evidence: EvidenceStrength,
+}
+
 /// A pull request, either discovered from a local ref or enriched through
 /// GitHub CLI (`--fetch-prs`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,6 +93,9 @@ pub struct HistoryPullRequest {
     pub updated_at: Option<String>,
     pub merged_at: Option<String>,
     pub body: Option<String>,
+    /// Review and conversation comments fetched from GitHub.
+    pub discussions: Vec<HistoryDiscussion>,
+    pub discussions_truncated: bool,
     /// `github`, `inferred-merge`, `inferred-squash`, or `local-ref`.
     pub source: String,
 }
@@ -94,6 +116,8 @@ impl HistoryPullRequest {
             updated_at: None,
             merged_at: None,
             body: None,
+            discussions: Vec::new(),
+            discussions_truncated: false,
             source: "local-ref".to_string(),
         }
     }

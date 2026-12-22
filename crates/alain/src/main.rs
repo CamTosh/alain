@@ -1012,6 +1012,13 @@ fn run_refs(args: RefsArgs) -> Result<()> {
 }
 
 /// Human-readable reference result, shared by the CLI and MCP.
+fn evidence_text(evidence: &alain_core::EvidenceSummary) -> String {
+    format!(
+        "confirmed {} · lexical {} · inferred {} · unknown {}",
+        evidence.confirmed, evidence.lexical, evidence.inferred, evidence.unknown
+    )
+}
+
 pub(crate) fn render_refs(response: &RefsResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -1030,6 +1037,7 @@ pub(crate) fn render_refs(response: &RefsResponse) -> String {
             ""
         }
     );
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     for definition in &response.definitions {
         let _ = writeln!(
             out,
@@ -1044,12 +1052,13 @@ pub(crate) fn render_refs(response: &RefsResponse) -> String {
     for site in &response.sites {
         let _ = writeln!(
             out,
-            "{:<9} {}:{}:{}  {}",
+            "{:<9} [{}] {}:{}:{}  {}",
             if site.is_definition {
                 "def"
             } else {
                 site.kind.as_str()
             },
+            site.evidence.as_str(),
             site.path,
             site.line,
             site.column,
@@ -1144,6 +1153,7 @@ pub(crate) fn render_context(response: &ContextResponse) -> String {
         response.coverage.files_skipped,
         response.coverage.changed_files_unparsed
     );
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     for item in &response.items {
         let _ = writeln!(out);
         let label = item
@@ -1174,7 +1184,14 @@ pub(crate) fn render_context(response: &ContextResponse) -> String {
             },
             item.tokens
         );
-        let _ = writeln!(out, "  why: {}", item.reasons.join(" · "));
+        let reasons = item
+            .reasons
+            .iter()
+            .zip(item.reason_evidence.iter())
+            .map(|(reason, evidence)| format!("{reason} [{}]", evidence.as_str()))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let _ = writeln!(out, "  why: {reasons}");
         if let Some(symbol) = &item.symbol {
             let _ = writeln!(out, "  signature: {}", symbol.signature);
         }
@@ -1281,21 +1298,24 @@ pub(crate) fn render_impact(response: &ImpactResponse) -> String {
             ""
         }
     );
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     for consumer in &response.consumers {
         let _ = writeln!(
             out,
-            "consumer  {:>4} refs  {:<8} {}",
+            "consumer  {:>4} refs  {:<8} [{}] {}",
             consumer.refs,
             consumer.role.as_str(),
+            consumer.evidence.as_str(),
             consumer.path
         );
     }
     for test in &response.tests {
         let _ = writeln!(
             out,
-            "test      {:>4} refs  {:<8} {}",
+            "test      {:>4} refs  {:<8} [{}] {}",
             test.refs,
             test.role.as_str(),
+            test.evidence.as_str(),
             test.path
         );
     }
@@ -1318,6 +1338,7 @@ pub(crate) fn render_explain(response: &ExplainResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "explain {}", response.symbol);
     let _ = writeln!(out, "{}", response.summary);
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     for definition in &response.definitions {
         let _ = writeln!(
             out,
@@ -1365,6 +1386,7 @@ pub(crate) fn render_owners(response: &OwnersResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "owners {}", response.path);
     let _ = writeln!(out, "{}", response.summary);
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     if let Some(file) = &response.codeowners_file {
         let _ = writeln!(out, "codeowners {file}");
     }
@@ -1396,6 +1418,7 @@ pub(crate) fn render_why(response: &WhyResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "why {}", response.target);
     let _ = writeln!(out, "{}", response.summary);
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
     let _ = writeln!(out, "kind   {}", response.kind);
     for definition in &response.definitions {
         let _ = writeln!(
@@ -1422,6 +1445,38 @@ pub(crate) fn render_why(response: &WhyResponse) -> String {
                 pr.title.as_deref().unwrap_or("(title unknown)"),
                 pr.url.as_deref().unwrap_or("")
             );
+            if let Some(body) = &pr.body {
+                for line in body.lines() {
+                    let _ = writeln!(out, "       {line}");
+                }
+                if pr.body_truncated {
+                    let _ = writeln!(out, "       [description truncated]");
+                }
+            }
+            for comment in &pr.discussions {
+                let location = match (&comment.path, comment.line) {
+                    (Some(path), Some(line)) => format!(" {path}:{line}"),
+                    (Some(path), None) => format!(" {path}"),
+                    _ => String::new(),
+                };
+                let _ = writeln!(
+                    out,
+                    "       {} {}{} [{}]",
+                    comment.kind,
+                    comment.author.as_deref().unwrap_or("unknown"),
+                    location,
+                    comment.evidence.as_str()
+                );
+                for line in comment.body.lines() {
+                    let _ = writeln!(out, "         {line}");
+                }
+                if comment.body_truncated {
+                    let _ = writeln!(out, "         [comment truncated]");
+                }
+            }
+            if pr.discussions_truncated {
+                let _ = writeln!(out, "       [discussions truncated]");
+            }
         }
     }
     for owner in &response.owners {

@@ -96,6 +96,15 @@ literals and code; it is not a resolver. Therefore:
 Every refs/context response includes `reference_semantics:
 "lexical-identifier-index/v1"` and notes saying this explicitly.
 
+## Evidence strength
+
+The protocol keeps four levels separate: `confirmed` (direct parser, git, GitHub
+or CODEOWNERS record), `lexical` (name occurrence without scope/type
+resolution), `inferred` (heuristic such as a PR number from a commit subject) and
+`unknown` (not covered or not resolvable). Relationship-bearing responses carry
+an `evidence` summary and legend; fields and context reasons carry individual
+strengths. `unknown` is backed by the coverage ledger, not guessed.
+
 ## Ranking and packing
 
 Given an index, task, optional revision and optional diff:
@@ -212,9 +221,10 @@ repository memory:
   authorship. CODEOWNERS is declarative policy and can be stale; authors are
   historical evidence, not a current team roster.
 - `why` runs `git log` for a resolved file or directory, adds author and message
-  evidence, and links inferred PR numbers from merge/squash subjects. If the
-  local history index exists, PR titles/URLs come from it; review comments and
-  issue bodies are not included.
+  evidence, and links PR numbers from merge/squash subjects or the local history
+  index. With `--fetch-prs`, the history index also carries PR descriptions and
+  bounded review/conversation comments; `why` filters review comments to the
+  resolved paths. Review approvals, issue bodies and ADRs are still outside.
 - Both responses carry coverage and notes. History is file/path-level, not
   line-level blame. Neither makes a network call.
 - The memory paths do not replace the current-tree index: `why` resolves symbols
@@ -225,7 +235,7 @@ repository memory:
 - The default data path makes no network calls and needs no auth, telemetry or
   model provider. The explicit `--fetch-prs` history path is the sole network
   exception and requires an authenticated GitHub CLI.
-- Subprocesses are limited to `git` and the empty-tree hash computation.
+- Subprocesses are limited to `git`, `gh` for the explicit `--fetch-prs` path, and the empty-tree hash computation.
 - Files larger than `index.max_file_bytes` (default 2 MiB), symlinks and binary
   files are skipped and reported.
 - The cache directory is local, ignored in git, and never committed.
@@ -237,6 +247,7 @@ repository memory:
 - The default context path resolves history lazily through git. The explicit full-history index stores commit/file/PR metadata, not per-commit semantic graphs.
 - No background service or HTTP protocol; `alain watch` is an explicit foreground process.
 - `why` history is file/path-level; `owners` combines CODEOWNERS and git
-  authors; reviewers, issue trackers and ADRs are not included.
+  authors. PR descriptions and review comments require `--fetch-prs`; review
+  approvals, issue trackers and ADRs are not included.
 - Token savings are not claimed. The evaluation focus is correctness and
   evidence; see [evaluation.md](evaluation.md).

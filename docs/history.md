@@ -49,7 +49,8 @@ The history index also stores:
 
 - branches, remote branches, tags and local PR refs;
 - inferred pull requests from merge/squash commit messages;
-- pull requests from GitHub when `--fetch-prs` is used;
+- pull requests from GitHub when `--fetch-prs` is used, including descriptions
+  and bounded review/conversation comments;
 - local PR refs such as `refs/pull/7/head` or
   `refs/remotes/origin/pr/7`.
 
@@ -85,8 +86,12 @@ evidence, not GitHub's authoritative state. PRs with no merge/squash commit
 
 1. It uses the GitHub CLI (`gh`) to list all PRs (open, closed, merged) through
    the REST API.
-2. It stores PR title, state, author, base/head refs and commits, URL and dates.
-3. It fetches only PR head objects that are not already local. If every PR head
+2. It stores PR title, state, author, base/head refs and commits, URL, dates and
+   description.
+3. It fetches review comments and PR conversation comments, bounded to 20
+   comments per PR and 2,000 characters per comment. Comments are searched and
+   available to `why`.
+4. It fetches only PR head objects that are not already local. If every PR head
    is already in the object database, no `git fetch` is performed.
 
 GitHub API metadata is not available without `gh` authentication, and pull
@@ -99,6 +104,11 @@ reports them as `closed` with a non-null `merged_at`.
 PR source counts are exposed as `github_pull_requests`,
 `inferred_pull_requests` and `local_ref_pull_requests` in the history summary, so
 inferred PRs are never mistaken for GitHub-confirmed metadata.
+
+The history format is version 2 as of this protocol revision. A `.alain/history.bin`
+written by an older version is rejected with a rebuild instruction; run
+`alain history index` again. PR bodies and comments are GitHub records, not
+independent verification of the reasons and views they contain.
 
 ## Large histories
 

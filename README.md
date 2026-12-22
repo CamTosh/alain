@@ -49,8 +49,8 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the raw runs and caveats.
 
 ## What it is
 
-- **`why`** — recent commits, authors, inferred pull requests and ownership for a
-  path or declaration.
+- **`why`** — recent commits, authors, pull request descriptions and review
+  discussions (when fetched), plus ownership for a path or declaration.
 - **`owners`** — matching CODEOWNERS rules plus historical git authors, with the
   evidence and its limits.
 - **`context`** — ranked code, callers, tests, changed symbols, reasons and an
@@ -60,8 +60,10 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the raw runs and caveats.
 - **CLI and MCP** — the same local engine from a terminal or a coding agent.
 
 Correctness first. The claim is not fewer tokens; it is better evidence. Every
-answer states its coverage. History is file/path-level, ownership is declared
-policy plus git history, and neither pretends to be complete.
+answer states its coverage and labels each relationship as **confirmed**,
+**lexical**, **inferred** or **unknown**. A lexical reference is not a type
+resolution. History is file/path-level, ownership is declared policy plus git
+history, and neither pretends to be complete.
 
 ## Install
 
@@ -86,6 +88,7 @@ The command is `alain`; the workspace crates are `alain`, `alain-core` and
 ```bash
 alain init
 alain index --full          # tree + full local history
+alain index --full --fetch-prs  # + PR descriptions and review comments (network)
 alain owners src/lib.rs     # CODEOWNERS + authors
 alain why src/lib.rs        # commits, authors, PRs, owners
 alain context "fix retry billing" --json
@@ -126,15 +129,18 @@ work on every data command.
 ## Correctness and limits
 
 - References are lexical. Alain is not an LSP or a type checker.
-- `why` is file/path history, not line-level blame. It returns commit messages and
-  inferred PRs; it does not read review comments or issue trackers.
+- `why` is file/path history, not line-level blame. It returns commit messages,
+  PR descriptions and review/conversation comments when the history index was
+  built with `--fetch-prs`. Review approvals, issue trackers and ADRs are not
+  included yet.
 - `owners` combines CODEOWNERS with git authors. CODEOWNERS can be stale; authors
   are historical evidence, not a current team roster.
 - `alain watch` incrementally reparses changed files and rebuilds the reference
   table for correctness. Run it alongside the MCP server; the server reloads an
   updated index file, or call `refresh` without a watcher.
-- PR metadata comes from local refs, commit subjects and the optional history
-  index. `--fetch-prs` is the explicit GitHub sync.
+- PR metadata, descriptions and review comments come from local refs, commit
+  subjects and the optional history index. `--fetch-prs` is the explicit GitHub
+  sync.
 - The engine makes no LLM calls. Alain is not a coding agent, hosted service or
   code executor.
 

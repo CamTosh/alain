@@ -8,9 +8,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 
 use alain_core::{
-    text::search_terms, ContextSymbol, DefinitionView, ExplainResponse, ImpactFile, ImpactResponse,
-    Index, IndexedSymbol, RefCounts, RefCoverage, RefKind, RefView, RefsResponse, SearchHit,
-    SearchResponse,
+    text::search_terms, ContextSymbol, DefinitionView, EvidenceStrength, EvidenceSummary,
+    ExplainResponse, ImpactFile, ImpactResponse, Index, IndexedSymbol, ParseState, RefCounts,
+    RefCoverage, RefKind, RefView, RefsResponse, SearchHit, SearchResponse,
 };
 use anyhow::Result;
 
@@ -35,6 +35,12 @@ fn ref_coverage(index: &Index) -> RefCoverage {
     RefCoverage {
         reference_semantics: REFERENCE_SEMANTICS.to_string(),
         files_indexed: index.files.len(),
+        files_degraded: index
+            .files
+            .iter()
+            .filter(|file| file.parse == ParseState::Degraded)
+            .count(),
+        files_skipped: index.skipped.len(),
         refs_indexed: index.refs.len(),
         symbols_indexed: index.symbols.len(),
         notes: coverage_notes(),
@@ -84,6 +90,7 @@ pub(crate) fn definition_view(index: &Index, symbol: &IndexedSymbol) -> Definiti
         signature: symbol.signature.clone(),
         is_public: symbol.is_public,
         uid: symbol.uid.clone(),
+        evidence: EvidenceStrength::Confirmed,
     }
 }
 
@@ -151,6 +158,7 @@ fn collect_refs(index: &Index, resolved: &[&IndexedSymbol], limit: usize) -> Ref
                 kind: site.kind,
                 is_definition,
                 text: file.source_line(site.line).to_string(),
+                evidence: EvidenceStrength::Lexical,
             });
         }
     }
@@ -171,6 +179,8 @@ pub fn refs(index: &Index, symbol: &str, limit: usize) -> Result<RefsResponse> {
     let resolved = definitions(index, symbol);
     let data = collect_refs(index, &resolved, limit);
     let sites_truncated = data.sites.len() < data.counts.total;
+    let evidence =
+        EvidenceSummary::counts(resolved.len(), data.sites.len(), 0, index.skipped.len());
     Ok(RefsResponse {
         symbol: symbol.to_string(),
         definitions: resolved
@@ -180,6 +190,7 @@ pub fn refs(index: &Index, symbol: &str, limit: usize) -> Result<RefsResponse> {
         counts: data.counts,
         sites: data.sites,
         sites_truncated,
+        evidence,
         coverage: ref_coverage(index),
     })
 }
@@ -202,7 +213,12 @@ fn split_consumers(index: &Index, data: &RefData) -> (Vec<ImpactFile>, Vec<Impac
     let to_files = |items: Vec<(alain_core::FileRole, usize, String)>| {
         items
             .into_iter()
-            .map(|(role, refs, path)| ImpactFile { path, role, refs })
+            .map(|(role, refs, path)| ImpactFile {
+                path,
+                role,
+                refs,
+                evidence: EvidenceStrength::Lexical,
+            })
             .collect()
     };
     (to_files(consumers), to_files(tests))
@@ -212,6 +228,17 @@ pub fn impact(index: &Index, symbol: &str) -> Result<ImpactResponse> {
     let resolved = definitions(index, symbol);
     let data = collect_refs(index, &resolved, 0);
     let (consumers, tests) = split_consumers(index, &data);
+    let evidence = EvidenceSummary::counts(
+        resolved.len(),
+        consumers.len() + tests.len(),
+        0,
+        index.skipped.len()
+            + index
+                .files
+                .iter()
+                .filter(|file| file.parse == ParseState::Degraded)
+                .count(),
+    );
     Ok(ImpactResponse {
         symbol: symbol.to_string(),
         definitions: resolved
@@ -222,6 +249,7 @@ pub fn impact(index: &Index, symbol: &str) -> Result<ImpactResponse> {
         tests,
         counts: data.counts.clone(),
         no_references: data.counts.code == 0,
+        evidence,
         coverage: ref_coverage(index),
     })
 }
@@ -246,6 +274,17 @@ pub fn explain(
         consumers.len(),
         tests.len()
     );
+    let evidence = EvidenceSummary::counts(
+        resolved.len() + history.len(),
+        consumers.len() + tests.len(),
+        0,
+        index.skipped.len()
+            + index
+                .files
+                .iter()
+                .filter(|file| file.parse == ParseState::Degraded)
+                .count(),
+    );
     Ok(ExplainResponse {
         symbol: symbol.to_string(),
         definitions: resolved
@@ -256,6 +295,7 @@ pub fn explain(
         consumers,
         tests,
         history,
+        evidence,
         summary,
         coverage: ref_coverage(index),
     })

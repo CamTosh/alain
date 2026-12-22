@@ -56,6 +56,18 @@
     "symbols_indexed": 3,
     "unparsed_changed_files": []
   },
+  "evidence": {
+    "confirmed": 1,
+    "inferred": 1,
+    "legend": {
+      "confirmed": "Direct parser, git, GitHub or CODEOWNERS record.",
+      "inferred": "Heuristic link, such as a PR number parsed from a commit subject.",
+      "lexical": "Identifier name match without scope or type resolution.",
+      "unknown": "Not covered, unresolved or unavailable; read the coverage ledger."
+    },
+    "lexical": 5,
+    "unknown": 0
+  },
   "items": [
     {
       "end_line": 3,
@@ -63,6 +75,10 @@
       "is_changed": true,
       "is_test": false,
       "path": "src/retry.ts",
+      "reason_evidence": [
+        "confirmed",
+        "inferred"
+      ],
       "reasons": [
         "changed: modify function",
         "matches task: retry"
@@ -89,6 +105,9 @@
       "is_changed": false,
       "is_test": true,
       "path": "tests/retry.test.ts",
+      "reason_evidence": [
+        "lexical"
+      ],
       "reasons": [
         "test file referencing retryPayment"
       ],
@@ -106,6 +125,10 @@
       "is_changed": false,
       "is_test": false,
       "path": "src/billing.ts",
+      "reason_evidence": [
+        "lexical",
+        "lexical"
+      ],
       "reasons": [
         "call site of retryPayment",
         "retryPayment at src/billing.ts:4"
@@ -132,6 +155,10 @@
       "is_changed": false,
       "is_test": false,
       "path": "src/retry.ts",
+      "reason_evidence": [
+        "lexical",
+        "lexical"
+      ],
       "reasons": [
         "call site of retryPayment",
         "retryPayment at src/retry.ts:6"
