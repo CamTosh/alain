@@ -14,6 +14,7 @@ mod progress;
 mod query;
 mod refscan;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -102,6 +103,21 @@ impl Repo {
 
     pub fn load_index(&self) -> Result<Index> {
         indexer::load(&self.root)
+    }
+
+    /// Incrementally update the tree index after a set of changed paths. Only
+    /// changed/new files are parsed; references are rebuilt for correctness.
+    pub fn update_index_with_changes(
+        &self,
+        previous: &Index,
+        changed: &BTreeSet<String>,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<Index> {
+        git::ensure_local_exclude(&self.root, ".alain/")?;
+        let index =
+            indexer::update_with_progress(&self.root, &self.config, previous, changed, progress)?;
+        indexer::save(&self.root, &index)?;
+        Ok(index)
     }
 
     /// Load the persisted index, building it if this is the first query.

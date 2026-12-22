@@ -26,6 +26,48 @@ struct ParsedFile {
     symbols: Vec<Symbol>,
 }
 
+struct FileEntry {
+    file: IndexedFile,
+    symbols: Vec<IndexedSymbol>,
+}
+
+fn parsed_entry(parsed: ParsedFile) -> FileEntry {
+    let mut source_symbols = parsed.symbols;
+    source_symbols.sort_by(|left, right| {
+        left.range
+            .start_line
+            .cmp(&right.range.start_line)
+            .then_with(|| left.range.start_column.cmp(&right.range.start_column))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    let mut symbols = Vec::new();
+    for symbol in source_symbols {
+        if symbol.name.is_empty() {
+            continue;
+        }
+        symbols.push(IndexedSymbol {
+            id: 0,
+            uid: symbol.id,
+            file_id: 0,
+            name: symbol.name.clone(),
+            name_lower: symbol.name.to_ascii_lowercase(),
+            qualified_name: symbol.qualified_name.clone(),
+            qualified_lower: symbol.qualified_name.to_ascii_lowercase(),
+            kind: symbol.kind.as_str().to_string(),
+            start_line: symbol.range.start_line,
+            start_column: symbol.range.start_column,
+            end_line: symbol.range.end_line,
+            end_column: symbol.range.end_column,
+            signature: symbol.signature_text,
+            is_public: symbol.is_public,
+        });
+    }
+    FileEntry {
+        file: parsed.file,
+        symbols,
+    }
+}
+
 enum FileOutcome {
     Parsed(ParsedFile),
     Skipped(SkippedFile),
@@ -193,55 +235,50 @@ pub fn build_with_progress(
         })
         .collect();
 
-    let mut parsed: Vec<ParsedFile> = Vec::new();
+    let mut entries = Vec::new();
     let mut skipped: Vec<SkippedFile> = Vec::new();
     for outcome in outcomes {
         match outcome {
-            FileOutcome::Parsed(file) => parsed.push(file),
+            FileOutcome::Parsed(file) => entries.push(parsed_entry(file)),
             FileOutcome::Skipped(skip) => skipped.push(skip),
         }
     }
-    parsed.sort_by(|left, right| left.file.path.cmp(&right.file.path));
+    assemble_index(root, entries, skipped, progress, started)
+}
+
+fn assemble_index(
+    root: &Path,
+    mut entries: Vec<FileEntry>,
+    mut skipped: Vec<SkippedFile>,
+    progress: Option<&dyn ProgressSink>,
+    started: Instant,
+) -> Result<Index> {
+    entries.sort_by(|left, right| left.file.path.cmp(&right.file.path));
     skipped.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
             .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
     });
 
-    let mut indexed_files = Vec::with_capacity(parsed.len());
+    let mut indexed_files = Vec::with_capacity(entries.len());
     let mut symbols: Vec<IndexedSymbol> = Vec::new();
-    for (file_id, parsed_file) in parsed.into_iter().enumerate() {
-        let mut file_symbols = parsed_file.symbols;
+    for (file_id, entry) in entries.into_iter().enumerate() {
+        let mut file_symbols = entry.symbols;
         file_symbols.sort_by(|left, right| {
-            left.range
-                .start_line
-                .cmp(&right.range.start_line)
-                .then_with(|| left.range.start_column.cmp(&right.range.start_column))
+            left.start_line
+                .cmp(&right.start_line)
+                .then_with(|| left.start_column.cmp(&right.start_column))
                 .then_with(|| left.name.cmp(&right.name))
         });
-        for symbol in file_symbols {
+        for mut symbol in file_symbols {
             if symbol.name.is_empty() {
                 continue;
             }
-            let id = symbols.len() as u32;
-            symbols.push(IndexedSymbol {
-                id,
-                uid: symbol.id,
-                file_id: file_id as u32,
-                name: symbol.name.clone(),
-                name_lower: symbol.name.to_ascii_lowercase(),
-                qualified_name: symbol.qualified_name.clone(),
-                qualified_lower: symbol.qualified_name.to_ascii_lowercase(),
-                kind: symbol.kind.as_str().to_string(),
-                start_line: symbol.range.start_line,
-                start_column: symbol.range.start_column,
-                end_line: symbol.range.end_line,
-                end_column: symbol.range.end_column,
-                signature: symbol.signature_text,
-                is_public: symbol.is_public,
-            });
+            symbol.id = symbols.len() as u32;
+            symbol.file_id = file_id as u32;
+            symbols.push(symbol);
         }
-        indexed_files.push(parsed_file.file);
+        indexed_files.push(entry.file);
     }
 
     let mut names_set = BTreeSet::new();
@@ -309,6 +346,77 @@ pub fn build_with_progress(
         Vec::new(),
     );
     Ok(index)
+}
+
+/// Update an existing index. Unchanged files are reused; only dirty or
+/// newly discovered files are parsed. References and the name table are rebuilt
+/// because a declaration change can alter references from every file.
+pub fn update_with_progress(
+    root: &Path,
+    config: &Config,
+    previous: &Index,
+    dirty: &BTreeSet<String>,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<Index> {
+    if dirty.contains(".alain.toml") {
+        return build_with_progress(root, config, progress);
+    }
+    let started = Instant::now();
+    let files = git::list_files(root)?;
+    let include = compile_globs(&config.index.include)?;
+    let exclude = compile_globs(&config.index.exclude)?;
+
+    let mut previous_symbols: HashMap<u32, Vec<IndexedSymbol>> = HashMap::new();
+    for symbol in &previous.symbols {
+        previous_symbols
+            .entry(symbol.file_id)
+            .or_default()
+            .push(symbol.clone());
+    }
+    let previous_by_path: HashMap<&str, (u32, &IndexedFile)> = previous
+        .files
+        .iter()
+        .enumerate()
+        .map(|(file_id, file)| (file.path.as_str(), (file_id as u32, file)))
+        .collect();
+
+    let mut entries: Vec<FileEntry> = Vec::new();
+    let mut to_process: Vec<&String> = Vec::new();
+    for path in &files {
+        let mut reused = false;
+        if !dirty.contains(path) {
+            if let Some(&(file_id, old)) = previous_by_path.get(path.as_str()) {
+                if let Ok(metadata) = fs::symlink_metadata(root.join(path)) {
+                    if metadata.file_type().is_file()
+                        && metadata.len() == old.size
+                        && mtime_ns(metadata.modified()) == old.mtime_ns
+                    {
+                        entries.push(FileEntry {
+                            file: old.clone(),
+                            symbols: previous_symbols.get(&file_id).cloned().unwrap_or_default(),
+                        });
+                        reused = true;
+                    }
+                }
+            }
+        }
+        if !reused {
+            to_process.push(path);
+        }
+    }
+
+    let outcomes: Vec<FileOutcome> = to_process
+        .par_iter()
+        .map(|path| process_file(root, path, config, include.as_ref(), exclude.as_ref()))
+        .collect();
+    let mut skipped: Vec<SkippedFile> = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            FileOutcome::Parsed(file) => entries.push(parsed_entry(file)),
+            FileOutcome::Skipped(skip) => skipped.push(skip),
+        }
+    }
+    assemble_index(root, entries, skipped, progress, started)
 }
 
 pub fn index_path(root: &Path) -> std::path::PathBuf {

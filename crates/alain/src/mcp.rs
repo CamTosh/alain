@@ -5,6 +5,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use alain_core::{ContextRequest, Index, RevisionSpec};
 use alain_engine::Repo;
@@ -23,17 +24,33 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 struct Server {
     repo: Repo,
     index: Option<Index>,
+    index_mtime: Option<SystemTime>,
+}
+
+fn index_mtime(repo: &Repo) -> Option<SystemTime> {
+    std::fs::metadata(repo.root().join(alain_engine::INDEX_FILE))
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
 }
 
 impl Server {
     fn ensure_index(&mut self) -> Result<()> {
-        if self.index.is_none() {
-            eprintln!(
-                "alain mcp: loading or building the index for {}",
-                self.repo.root().display()
-            );
+        let disk_mtime = index_mtime(&self.repo);
+        let changed = match (&self.index, self.index_mtime) {
+            (Some(_), Some(previous)) => disk_mtime != Some(previous),
+            (Some(_), None) => disk_mtime.is_some(),
+            _ => true,
+        };
+        if changed {
+            if self.index.is_none() {
+                eprintln!(
+                    "alain mcp: loading or building the index for {}",
+                    self.repo.root().display()
+                );
+            }
             let index = self.repo.ensure_index()?;
             self.index = Some(index);
+            self.index_mtime = index_mtime(&self.repo);
         }
         Ok(())
     }
@@ -41,7 +58,7 @@ impl Server {
     /// Run a query with disjoint borrows of the cached repo and index.
     fn with_index<T>(&mut self, operation: impl FnOnce(&Repo, &Index) -> Result<T>) -> Result<T> {
         self.ensure_index()?;
-        let Server { repo, index } = self;
+        let Server { repo, index, .. } = self;
         let index = index.as_ref().expect("index was just set");
         operation(repo, index)
     }
@@ -50,6 +67,7 @@ impl Server {
         let index = self.repo.index()?;
         let summary = index.summary();
         self.index = Some(index);
+        self.index_mtime = index_mtime(&self.repo);
         Ok(summary)
     }
 }
@@ -57,7 +75,11 @@ impl Server {
 /// Serve MCP over stdin/stdout until EOF.
 pub fn serve(repo_path: &Path) -> Result<()> {
     let repo = Repo::open(repo_path)?;
-    let mut server = Server { repo, index: None };
+    let mut server = Server {
+        repo,
+        index: None,
+        index_mtime: None,
+    };
     eprintln!(
         "alain mcp {} · repo {} · local stdio",
         env!("CARGO_PKG_VERSION"),

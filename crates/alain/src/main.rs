@@ -1,13 +1,13 @@
 mod mcp;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alain_core::{
     ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, HistorySearchResponse,
@@ -17,6 +17,7 @@ use alain_core::{
 use alain_engine::{ProgressEvent, ProgressSink, Repo};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use notify::Watcher;
 use serde::Serialize;
 
 const MAX_INLINE_DIFF_BYTES: usize = 8 * 1024 * 1024;
@@ -43,6 +44,8 @@ enum Command {
     Init(InitArgs),
     /// Build the index: files, declarations, references and coverage.
     Index(IndexArgs),
+    /// Watch the worktree and incrementally refresh the index.
+    Watch(WatchArgs),
     /// Search declaration names and file paths.
     Search(SearchArgs),
     /// Find indexed references to a declaration.
@@ -302,6 +305,15 @@ struct OwnersArgs {
 }
 
 #[derive(Args)]
+struct WatchArgs {
+    #[command(flatten)]
+    repo: RepoArgs,
+    /// Quiet period before an incremental refresh.
+    #[arg(long, default_value_t = 300)]
+    debounce_ms: u64,
+}
+
+#[derive(Args)]
 struct StatusArgs {
     #[command(flatten)]
     repo: RepoArgs,
@@ -419,6 +431,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Init(args) => run_init(args),
         Command::Index(args) => run_index(args),
+        Command::Watch(args) => run_watch(args),
         Command::Search(args) => run_search(args),
         Command::Refs(args) => run_refs(args),
         Command::Context(args) => run_context(args),
@@ -1425,6 +1438,113 @@ pub(crate) fn render_why(response: &WhyResponse) -> String {
         let _ = writeln!(out, "note   {note}");
     }
     out
+}
+
+fn watch_dirty(
+    event: &notify::Event,
+    root: &Path,
+    dirty: &mut BTreeSet<String>,
+    force_full: &mut bool,
+) {
+    if matches!(event.kind, notify::EventKind::Access(_)) {
+        return;
+    }
+    if event.paths.is_empty() {
+        *force_full = true;
+        return;
+    }
+    for path in &event.paths {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative.is_empty() {
+            *force_full = true;
+            continue;
+        }
+        if relative.starts_with(".alain/")
+            || relative == ".alain"
+            || relative.starts_with(".git/")
+            || relative == ".git"
+            || relative.starts_with("target/")
+            || relative == "target"
+            || relative == ".DS_Store"
+        {
+            continue;
+        }
+        if relative == ".alain.toml" {
+            *force_full = true;
+        }
+        dirty.insert(relative);
+    }
+}
+
+fn run_watch(args: WatchArgs) -> Result<()> {
+    let repo = Repo::open(&args.repo.repo)?;
+    let root = repo
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| repo.root().to_path_buf());
+    let (sender, receiver) = std::sync::mpsc::channel::<notify::Event>();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event {
+            let _ = sender.send(event);
+        }
+    })
+    .context("failed to create filesystem watcher")?;
+    watcher
+        .watch(&root, notify::RecursiveMode::Recursive)
+        .with_context(|| format!("failed to watch {}", root.display()))?;
+
+    let mut index = repo.ensure_index()?;
+    eprintln!(
+        "alain watch · {} · {} files, {} symbols; Ctrl-C to stop",
+        root.display(),
+        format_number(index.files.len()),
+        format_number(index.symbols.len())
+    );
+
+    let debounce = Duration::from_millis(args.debounce_ms.max(1));
+    loop {
+        let first = receiver.recv().context("watch channel closed")?;
+        let mut dirty = BTreeSet::new();
+        let mut force_full = false;
+        watch_dirty(&first, &root, &mut dirty, &mut force_full);
+        let mut deadline = Instant::now() + debounce;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match receiver.recv_timeout(deadline - now) {
+                Ok(event) => {
+                    watch_dirty(&event, &root, &mut dirty, &mut force_full);
+                    deadline = Instant::now() + debounce;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+        if dirty.is_empty() && !force_full {
+            continue;
+        }
+        let started = Instant::now();
+        let next = if force_full {
+            repo.index_with_progress(None)?
+        } else {
+            repo.update_index_with_changes(&index, &dirty, None)?
+        };
+        let summary = next.summary();
+        eprintln!(
+            "alain watch: {} changed path(s) · {} files · {} symbols · {} refs · {} ms",
+            format_number(dirty.len()),
+            format_number(summary.files_indexed),
+            format_number(summary.symbols),
+            format_number(summary.refs),
+            started.elapsed().as_millis()
+        );
+        index = next;
+    }
 }
 
 fn run_status(args: StatusArgs) -> Result<()> {

@@ -20,6 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 alain-core = { version = "0.1.0", path = "../alain-core" }
 alain-engine = { version = "0.1.0", path = "../alain-engine" }
+notify.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

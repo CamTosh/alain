@@ -50,13 +50,18 @@ disk. Derived maps are rebuilt after deserialize and never serialized:
 The indexer is parallel over files. The 1,042,003-line synthetic corpus cold
 indexes in ~1.1 s on an M1 Pro.
 
-### Incremental work is not in v0.1
+### Incremental refresh
 
-`alain index` rebuilds the snapshot. The next step is file-level updates with a
-name-table delta: if symbol names did not change, only changed files'
-declarations and references need rescanning; if the name set changed, references
-are rescanned. The `.alain/` cache is always excluded via `.git/info/exclude`, so
-the engine's own files never become a working-tree change.
+`alain watch` uses filesystem notifications with a debounce. Changed and new
+files are reparsed; unchanged parsed files are reused from their mtime/size and
+stored symbols. Removed files drop out. The name table and references are then
+rebuilt across the current files, because a declaration change can alter
+references in any file. Config changes (`.alain.toml`) force a full build.
+
+The MCP server checks the index file's mtime before a query and reloads an index
+written by a watcher. The `.alain/` cache is always excluded via
+`.git/info/exclude`, so the engine's own files never become a working-tree
+change.
 
 ## Git and revisions
 
@@ -230,7 +235,7 @@ repository memory:
 - cdiff's parser quality is reported as `degraded`; Alain does not hide it.
 - Type resolution/LSP precision is not promised.
 - The default context path resolves history lazily through git. The explicit full-history index stores commit/file/PR metadata, not per-commit semantic graphs.
-- No daemon, watcher or HTTP protocol yet.
+- No background service or HTTP protocol; `alain watch` is an explicit foreground process.
 - `why` history is file/path-level; `owners` combines CODEOWNERS and git
   authors; reviewers, issue trackers and ADRs are not included.
 - Token savings are not claimed. The evaluation focus is correctness and

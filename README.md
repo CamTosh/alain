@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/CamTosh/alain/actions/workflows/ci.yml/badge.svg)](https://github.com/CamTosh/alain/actions/workflows/ci.yml)
 
-**The engineer who has been here since the first year.**  
-*Local codebase memory for coding agents — not an agent, model, provider or SaaS.*
+**Alain — codebase memory for coding agents: why, owners, context.**  
+*The engineer who has been here since the first year.*
 
 Alain remembers why the code exists, who has touched it, what changed, and what a
 change will touch. He was there for the refactorings, the business pivots, the
@@ -12,6 +12,40 @@ This tool is his memory.
 
 Alain is local-first. Its default path makes no network calls and uses no LLM or
 embedding service. `history index --fetch-prs` is the one explicit network path.
+It is not an agent, model, provider or hosted service.
+
+## Why Alain
+
+Most tools in this space retrieve code. `grep` finds strings; Serena asks
+language servers for symbols and types; CBM builds a code graph; OCE embeds a
+codebase. They are good at finding code that exists now.
+
+Alain remembers it: git history down to the roots, commits and authors,
+inferred pull requests, CODEOWNERS and coverage. On a ten-year-old monorepo the
+question is not only "where is this symbol?" but "why is it here, who knows it,
+and what breaks if I change it?"
+
+| | Primary surface | Answers |
+|---|---|---|
+| `grep` | text | Where is this string? |
+| [Serena](https://github.com/oraios/serena) | language-server symbols and types | What is this symbol? |
+| [CBM](https://github.com/DeusData/codebase-memory-mcp) | code graph | How is this code connected? |
+| Alain | code + git memory | Why is it here, who owns it, what changed, what breaks? |
+
+The feature table is orientation, not a benchmark. A head-to-head agent
+comparison is a separate measurement.
+
+## Numbers
+
+Measured with the release build on an Apple M1 Pro (10 cores, 32 GB RAM),
+macOS 26.5.2, with Low Power Mode enabled; these are scale numbers, not a
+head-to-head benchmark.
+
+- **1,042,003 lines / 40,001 declarations:** 1.19 s cold index.
+- **9,968 files and 157,610 commits:** 14.1 s full local build (11.8 s engine),
+  1.5 GB peak RSS, 20,342 PRs inferred from commit messages without a GitHub fetch.
+
+See [docs/benchmarks.md](docs/benchmarks.md) for the raw runs and caveats.
 
 ## What it is
 
@@ -31,10 +65,11 @@ policy plus git history, and neither pretends to be complete.
 
 ## Install
 
-Rust 1.87 or newer.
+Prebuilt binaries for Linux x86_64 and macOS arm64 are attached to
+[Releases](https://github.com/CamTosh/alain/releases). With Rust 1.87 or newer:
 
 ```bash
-cargo install --git https://github.com/CamTosh/alain --locked alain
+cargo install alain
 ```
 
 From a checkout:
@@ -79,6 +114,7 @@ work on every data command.
 |---|---|
 | `alain init` | Write `.alain.toml` and ignore `.alain/`. |
 | `alain index [--full]` | Build the tree index and optional full history. |
+| `alain watch` | Watch the worktree and incrementally refresh the tree index. |
 | `alain why <path\|symbol>` | Why this code exists: commits, PRs, owners. |
 | `alain owners <path>` | CODEOWNERS and historical authors. |
 | `alain context <task>` | Ranked, budgeted context with reasons and coverage. |
@@ -94,8 +130,9 @@ work on every data command.
   inferred PRs; it does not read review comments or issue trackers.
 - `owners` combines CODEOWNERS with git authors. CODEOWNERS can be stale; authors
   are historical evidence, not a current team roster.
-- There is no incremental watcher yet. Re-run `alain index` or call the MCP
-  `refresh` tool after edits.
+- `alain watch` incrementally reparses changed files and rebuilds the reference
+  table for correctness. Run it alongside the MCP server; the server reloads an
+  updated index file, or call `refresh` without a watcher.
 - PR metadata comes from local refs, commit subjects and the optional history
   index. `--fetch-prs` is the explicit GitHub sync.
 - The engine makes no LLM calls. Alain is not a coding agent, hosted service or
@@ -105,7 +142,7 @@ work on every data command.
 
 [Architecture](docs/architecture.md) · [History index](docs/history.md) ·
 [Protocol](docs/protocol.md) · [Evaluation](docs/evaluation.md) ·
-[Naming](docs/naming.md) · [Security](SECURITY.md)
+[Benchmarks](docs/benchmarks.md) · [Security](SECURITY.md)
 
 ## License
 

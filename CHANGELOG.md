@@ -8,8 +8,10 @@
 - Renamed the project and command to **Alain** (previously Ocell and Prost).
   Crates are `alain-core`, `alain-engine` and `alain`; the binary is `alain`;
   on-disk paths are `.alain.toml` and `.alain/`; the protocol string is
-  `alain.context/1`. The story and namespace check are in
-  [docs/naming.md](docs/naming.md).
+  `alain.context/1`.
+- Added `alain watch`: a debounced filesystem watcher that reparses changed
+  files, reuses unchanged files, rebuilds references, and lets a running MCP
+  server reload the updated index.
 - Added the first codebase-memory commands: `alain owners` resolves CODEOWNERS
   and historical git authors for a path; `alain why` returns recent commits,
   authors, inferred pull requests and ownership for a path or declaration. Both

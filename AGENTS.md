@@ -39,7 +39,8 @@ test, task match or diff hunk.
 - If a changed file appears in `coverage.unparsed_changed_files`, do not claim
   the pack covers it.
 - After editing files, call the MCP `refresh` tool (or `alain index`) before the
-  next context call. The warm index is a snapshot.
+  next context call. If `alain watch` is running it incrementally updates the
+  index file, and the MCP server reloads it on the next call.
 - For prior art, use `alain history search "<terms>"` after a history index has
   been built. `alain history index --fetch-prs` is the explicit network opt-in.
 - For rationale and ownership, use `alain why <path|symbol>` and
