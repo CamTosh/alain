@@ -78,6 +78,20 @@ python3 bench/generate_synthetic.py /tmp/alain-1m 1000
 CI runs the repository benchmark on every push and uploads its JSON as an
 artifact. CI timings are a smoke signal, not the baseline above.
 
+## External retrieval benchmarks
+
+`eval/benchmarks/` contains adapters for two public retrieval benchmarks:
+ContextBench (human-annotated file/definition/span/line context) and
+SWE-Explore (ranked regions scored against successful repair trajectories).
+Both make one `alain context` call per issue with `--no-diff` and delegate the
+metric definitions to the upstream evaluator. They measure retrieval only; they
+do not run an LLM, predict a patch or exercise the history index. Setup,
+commands and output files are in
+[eval/benchmarks/README.md](../eval/benchmarks/README.md).
+
+No comparative results are published from these adapters yet. They exist to
+make the measurement reproducible before any retrieval claim is made.
+
 ## What is not measured yet
 
 The agent-level harness (tool calls, prompt/completion tokens, wall-clock,
