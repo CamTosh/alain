@@ -141,6 +141,15 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
   sorted globally. The local top-K property makes the merge exact.
 - **History search:** commits and PRs are processed in 1,024-item shards with
   local top-K and match counts, then merged deterministically.
+- **History reading:** `git rev-list --date-order` materializes the commit ids.
+  Histories of 4,096+ commits are split into 1,000-commit chunks read by
+  parallel `git log --no-walk=unsorted --stdin` workers. Chunk order is
+  preserved, then reversed to oldest-first. Smaller histories use one streaming
+  `git log` reader.
+- **Local PR inference:** without `--fetch-prs`, merge messages
+  (`Merge pull request #N from ...`) and squash suffixes (`(#N)`) are parsed
+  after commit reading to infer PR number, title, merged state and available
+  refs/commits. Source counts are kept separate from GitHub-confirmed PRs.
 - **Threads:** `--threads N` sets a global Rayon pool before any query work.
   The default is the available thread count. Exact declaration search remains a
   hash-map lookup and is not sharded.
@@ -157,16 +166,19 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
   ETA to **stderr**; stdout remains the normal text/JSON/TOON output. Use
   `--no-progress` to suppress the step stream.
 - Tree workers report file parsing and reference scanning progress. The history
-  worker reports git refs, GitHub PR discovery, commit count and commit parsing.
-- With progress enabled, history streams `git log` (no `--reverse`, which would
-  buffer the whole walk) and reverses the parsed commit list afterward to keep
-  the oldest-first index order. Without progress, the same command is parsed in
-  one shot and reversed; the extra `git rev-list --count` pass is skipped.
-- ETA is derived at each sample from the observed rate since the phase started,
-  smoothed over recent intervals. Tree and history overlap, so the display
-  shows per-phase ETAs rather than a misleading sum.
-- Progress callbacks are optional. Engine callers that pass `None` pay no count
-  pass and no streaming parser overhead.
+  worker reports git refs, optional GitHub PR discovery, commit count, commit
+  parsing and the final inferred PR count.
+- History always uses the `git rev-list` id list, so large histories can be read
+  in parallel chunks and the index order is restored by reversing the newest-
+  first list. Progress adds commit-count and chunk/commit events; it does not
+  change the selected commits.
+- ETA is derived at each sample from the observed rate. File and reference
+  phases use a smoothed recent rate; the commit phase uses a cumulative average
+  and suppresses a numeric ETA until 5% of commits are processed. Tree and
+  history overlap, so the display shows per-phase ETAs rather than a misleading
+  sum.
+- Progress callbacks are optional. Engine callers that pass `None` skip the
+  event stream but still use the same chunked reader for large histories.
 
 ## Protocol surfaces
 

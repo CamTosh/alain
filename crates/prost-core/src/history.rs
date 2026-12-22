@@ -74,7 +74,7 @@ pub struct HistoryPullRequest {
     pub updated_at: Option<String>,
     pub merged_at: Option<String>,
     pub body: Option<String>,
-    /// `github` when metadata came from GitHub CLI, otherwise `local-ref`.
+    /// `github`, `inferred-merge`, `inferred-squash`, or `local-ref`.
     pub source: String,
 }
 
@@ -158,6 +158,17 @@ impl HistoryIndex {
             tags,
             pull_refs,
             pull_requests: self.prs.len(),
+            github_pull_requests: self.prs.iter().filter(|pr| pr.source == "github").count(),
+            inferred_pull_requests: self
+                .prs
+                .iter()
+                .filter(|pr| pr.source.starts_with("inferred"))
+                .count(),
+            local_ref_pull_requests: self
+                .prs
+                .iter()
+                .filter(|pr| pr.source == "local-ref")
+                .count(),
             unique_files: unique_files.len(),
             earliest_commit: self
                 .commits
@@ -188,6 +199,12 @@ pub struct HistorySummary {
     pub tags: usize,
     pub pull_refs: usize,
     pub pull_requests: usize,
+    /// Pull requests whose metadata came from GitHub CLI.
+    pub github_pull_requests: usize,
+    /// Pull requests inferred from merge or squash commit messages.
+    pub inferred_pull_requests: usize,
+    /// Pull requests known only from local `refs/pull/*` refs.
+    pub local_ref_pull_requests: usize,
     pub unique_files: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub earliest_commit: Option<String>,

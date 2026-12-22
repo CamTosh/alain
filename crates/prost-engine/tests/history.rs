@@ -247,3 +247,72 @@ fn project_index_emits_progress_counts() {
     let index = repo.load_history_index().unwrap();
     assert_eq!(index.commits.first().unwrap().subject, "initial root");
 }
+
+#[test]
+fn inferred_prs_come_from_merge_and_squash_commits() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "inference@example.test"]);
+    git(root, &["config", "user.name", "Inference Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    write(
+        root,
+        "src/base.ts",
+        "export function base() { return 1; }\n",
+    );
+    commit(root, "initial");
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    write(
+        root,
+        "src/feature.ts",
+        "export function feature() { return 2; }\n",
+    );
+    let feature_commit = commit(root, "add feature");
+    git(root, &["checkout", "-q", "main"]);
+    git(
+        root,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            "-m",
+            "Merge pull request #42 from example/feature",
+            "-m",
+            "Add feature",
+            "feature",
+        ],
+    );
+    write(
+        root,
+        "src/squash.ts",
+        "export function squash() { return 3; }\n",
+    );
+    commit(root, "fix billing (#43)");
+    git(
+        root,
+        &["remote", "add", "origin", "git@github.com:test/repo.git"],
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let index = repo.build_history_index(false).unwrap();
+    assert_eq!(index.prs.len(), 2);
+    let merged = index.prs.iter().find(|pr| pr.number == 42).unwrap();
+    assert_eq!(merged.source, "inferred-merge");
+    assert_eq!(merged.title.as_deref(), Some("Add feature"));
+    assert_eq!(merged.state.as_deref(), Some("merged"));
+    assert_eq!(merged.head_ref.as_deref(), Some("feature"));
+    assert_eq!(merged.head_oid.as_deref(), Some(feature_commit.as_str()));
+    assert!(merged.url.as_deref().unwrap().ends_with("/pull/42"));
+
+    let squashed = index.prs.iter().find(|pr| pr.number == 43).unwrap();
+    assert_eq!(squashed.source, "inferred-squash");
+    assert_eq!(squashed.title.as_deref(), Some("fix billing"));
+    assert_eq!(squashed.author.as_deref(), Some("Inference Test"));
+
+    let summary = index.summary();
+    assert_eq!(summary.pull_requests, 2);
+    assert_eq!(summary.inferred_pull_requests, 2);
+    assert_eq!(summary.github_pull_requests, 0);
+    assert_eq!(summary.local_ref_pull_requests, 0);
+}

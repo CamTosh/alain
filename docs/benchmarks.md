@@ -54,14 +54,14 @@ merge is deterministic. Above ten threads the machine has no more cores to give.
 
 ## Prost repository
 
-At v0.1 (206 files, 3,597 declarations, 50,411 references):
+At v0.1 (206 files, 3,615 declarations, 51,162 references):
 
 | Measurement | Result |
 |---|---:|
-| Cold index | 89 ms |
+| Cold index | 99 ms |
 | Search, exact name | 0.014 ms p50 |
-| Refs | 0.867 ms p50 |
-| Context, task-only | 1.11 ms p50 |
+| Refs | 0.947 ms p50 |
+| Context, task-only | 1.14 ms p50 |
 
 ## Reproduce
 
@@ -105,3 +105,41 @@ One real production repository, run in place on 2026-12-22:
 
 The project name is omitted from this page; the repository owner has the command
 and output.
+
+## Large-history calibration
+
+One large production monorepo. History reader measurements use Git 2.98.0.
+
+- 94,976 commits on `HEAD`; **157,610 unique commits** across 2,982 refs
+  (275 branches, 1,987 remotes, 721 tags, 0 local PR refs);
+- **23,320 GitHub PRs**;
+- current tree: 10,049 candidates → 9,968 indexed, 76,901 symbols, 2,120,423
+  references, 1,575 ms, 103 MB index;
+- local PR inference found 20,342 unique PR numbers from commit messages
+  (from 29,097 merge-PR subjects and 1,083 squash-style subjects), about 87% of
+  the GitHub PR count. The remaining PRs, including open ones, require
+  `--fetch-prs`;
+- history chunking on a 10,000-commit sample:
+
+| Reader | Time |
+|---|---:|
+| one `git log --name-status -M` process | 4.53 s |
+| ten `git log --no-walk=unsorted --stdin` chunks | 0.99 s |
+
+The single process is the baseline; ten chunk processes use the 10-core machine
+and run the same diff work. Chunking is applied at 4,096+ commits.
+
+The full local build (`prost index --full --threads 10`, no GitHub fetch) then
+completed in:
+
+- tree: 2,646 ms (9,968 indexed files, 76,901 symbols, 2,120,423 references,
+  1,228,502 lines; 102.8 MB index);
+- history: 11,784 ms for 157,610 commits (347.6 MB history index, 20,342 inferred
+  PRs, 79,666 changed files);
+- total engine time: 11,792 ms; process wall 14.06 s;
+- 10 threads, 1.5 GB peak RSS.
+
+The tree/history overlap and the dedicated history pool matter here: with the
+history chunks competing for the same Rayon pool, the tree phase stretched to
+9.5 s and reported a misleading reference-scan ETA. Giving the history chunks
+their own pool brought the tree phase back to 2.6 s and the total to 11.8 s.

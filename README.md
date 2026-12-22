@@ -60,7 +60,7 @@ Then:
 
 ```bash
 prost init
-prost index --full --fetch-prs
+prost index --full
 prost context "fix retry billing"
 ```
 
@@ -75,9 +75,9 @@ If `prost` was installed into `~/.local/bin` but your current shell still says
 "command not found", open a new terminal or run `hash -r`; that directory must
 be on `PATH`.
 
-`prost index --full` builds the current-tree index plus every commit/PR and
-prints one combined summary at the end. `--fetch-prs` adds GitHub PR metadata
-and implies `--full`; omit it for a strictly local run.
+`prost index --full` builds the current-tree index plus every commit and
+infers PRs from merge/squash commit messages, then prints one combined summary.
+`--fetch-prs` adds authoritative GitHub PR metadata and implies `--full`.
 
 The first `index` is a cold snapshot. `prost init` writes `.prost.toml` and
 ignores the local cache in `.gitignore`; even without `init`, the engine adds
@@ -110,7 +110,8 @@ warm index is current. History tools require a `prost history index` run. See
 |---|---|
 | `prost init` | Write `.prost.toml`, ignore `.prost/` |
 | `prost index` | Parse the tree, build symbols/refs/coverage, persist the index |
-| `prost index --full --fetch-prs` | Index current tree, every commit and every GitHub PR, then print one summary |
+| `prost index --full` | Index current tree, every commit and inferred PRs, then print one summary |
+| `prost index --full --fetch-prs` | Same, plus authoritative GitHub PR metadata (network) |
 | `prost context [task]` | Build the ranked, budgeted context pack |
 | `prost search <query>` | Fast declaration/path lookup |
 | `prost refs <symbol>` | Lexical references, classified code/comment/string/doc |
@@ -119,7 +120,7 @@ warm index is current. History tools require a `prost history index` run. See
 | `prost explain <symbol>` | Definitions, counts, consumers, recent commits |
 | `prost status` | Index counts and parse coverage |
 | `prost bench` | Micro-benchmark the engine on this repo |
-| `prost history index` | Index every commit from all refs, down to roots; `--fetch-prs` adds GitHub PRs |
+| `prost history index` | Index every commit and inferred PRs from all refs; `--fetch-prs` adds authoritative GitHub PRs |
 | `prost history status` | Commit, ref and PR counts for the history index |
 | `prost history search <q>` | Search commit messages, authors, files, refs and PRs |
 | `prost mcp serve` | MCP over stdio for any harness |
@@ -154,17 +155,25 @@ the machine surfaces. Structured formats include the coverage ledger.
 ### Whole project in one command
 
 ```bash
-prost index --full --fetch-prs
-# strictly local, no GitHub metadata:
 prost index --full
+# authoritative GitHub metadata (network, potentially slow):
+prost index --full --fetch-prs
 ```
+
+`--full` is local-first: current tree, every reachable commit, and PRs inferred
+from merge/squash commit messages such as `Merge pull request #48 from ...` and
+`subject (#51)`. `--fetch-prs` opts into `gh` for authoritative metadata,
+including open PRs; on a repository with tens of thousands of PRs that can add
+minutes. `--fetch-prs` implies `--full`.
 
 The command streams step progress and a live ETA to stderr, then prints one
 final summary: current files, lines, declarations and references; commits,
 roots, merges, refs and PRs; per-index wall time, total time, worker threads,
 throughput and disk footprint. Tree and history run in parallel, so steps 2 and
 3 can interleave; each ETA is recomputed from the observed rate. Use
-`--no-progress` to silence the step lines.
+`--no-progress` to silence the step lines. The excerpt below is the
+`--fetch-prs` path; local inference skips the GitHub request and reports the
+inferred PR count after commit parsing.
 
 ```text
 step 1/4 · analyzing repository
@@ -194,7 +203,8 @@ head    f269119a5d8e9460a3bc8aadafce3ff6d98c203e
 tree    580 files · 580 parsed · 0 degraded · 33 unsupported · 7,641 symbols · 160,636 refs
         138,725 lines indexed · 35 skipped files
 history 468 commits · 19 pull requests · 31 refs · 7,273 changed files
-        1 roots · 21 merges · 16 branches · 15 remotes · 0 tags · 0 PR refs · GitHub PRs fetched
+        1 roots · 21 merges · 16 branches · 15 remotes · 0 tags · 0 PR refs
+prs     19 GitHub
         span 2025-12-26T22:23:26Z → 2026-12-18T16:19:06+01:00
 time    tree 244 ms · history 1499 ms · total 1507 ms · 10 threads
 perf    2,377 files/s · 31,316 symbols/s · 658,344 refs/s · 312 commits/s
@@ -213,19 +223,21 @@ metadata, changed files and PR metadata in `.prost/history.bin`, then exposes
 search over it.
 
 ```bash
-prost history index             # local only; no network
-prost history index --fetch-prs # gh metadata + missing PR heads (network)
+prost history index             # local: commits + inferred PRs, no network
+prost history index --fetch-prs # authoritative GitHub metadata (network)
 prost history status
 prost history search "watch sources"
 prost history search "src/db.ts" --limit 10 --format toon
 ```
 
-`--fetch-prs` uses GitHub CLI to attach PR titles, states, authors, URLs and
-base/head commits. PR head objects are fetched only if they are not already
-local. The history index records metadata and file paths, not file contents;
-semantic changes for a specific commit still come from `prost changed <commit>`
-or `prost context --rev <commit>`. Stashes and notes are excluded from project
-history. Full details: [docs/history.md](docs/history.md).
+Without `--fetch-prs`, the history index discovers local PR refs and infers PR
+numbers, titles, merged state and head refs from merge/squash commit messages.
+`--fetch-prs` uses GitHub CLI to attach authoritative titles, states, authors,
+URLs, base/head commits and open PRs. PR head objects are fetched only if they
+are not already local. The history index records metadata and file paths, not
+file contents; semantic changes for a specific commit still come from
+`prost changed <commit>` or `prost context --rev <commit>`. Stashes and notes
+are excluded from project history. Full details: [docs/history.md](docs/history.md).
 
 ### Revisions: commits, ranges, branches, PRs, dates
 
@@ -339,7 +351,7 @@ cdiff.
 | Corpus | Cold index build | Search (exact) | Refs | Context (task-only) |
 |---|---:|---:|---:|---:|
 | 1,000 generated TS files · 1,042,003 lines · 40,001 symbols · 81,001 refs | **1,260 ms** | **0.001 ms** | **0.136 ms** | **1.25 ms** |
-| Prost's own repo at v0.1 (206 files · 3,597 symbols · 50,411 refs) | **89 ms** | **0.014 ms** | **0.867 ms** | **1.11 ms** |
+| Prost's own repo at v0.1 (206 files · 3,615 symbols · 51,162 refs) | **99 ms** | **0.014 ms** | **0.947 ms** | **1.14 ms** |
 
 The cold index measurement includes parallel parsing, declaration extraction and
 the global identifier scan; `prost index` adds the cache write on top of that.

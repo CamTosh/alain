@@ -109,6 +109,9 @@ fn index_full_prints_the_combined_project_summary() {
         serde_json::from_str(&run(root, &["index", "--full", "--format", "json"])).unwrap();
     assert_eq!(summary["history"]["commits"], 2);
     assert_eq!(summary["history"]["pull_requests"], 1);
+    assert_eq!(summary["history"]["local_ref_pull_requests"], 1);
+    assert_eq!(summary["history"]["inferred_pull_requests"], 0);
+    assert_eq!(summary["history"]["github_pull_requests"], 0);
     assert_eq!(summary["current"]["files_indexed"], 2);
     assert!(summary["threads"].as_u64().unwrap() >= 1);
     assert!(summary["history_bytes"].as_u64().unwrap() > 0);
@@ -120,6 +123,7 @@ fn index_full_prints_the_combined_project_summary() {
     assert!(text.contains("history"));
     assert!(text.contains("commits"));
     assert!(text.contains("tree"));
+    assert!(text.contains("prs     1 local ref"));
 }
 
 #[test]

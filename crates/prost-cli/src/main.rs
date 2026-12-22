@@ -182,9 +182,11 @@ struct IndexArgs {
     #[command(flatten)]
     repo: RepoArgs,
     /// Also build the full history index and print one combined project summary.
+    /// PRs are inferred from merge/squash commit messages.
     #[arg(long)]
     full: bool,
-    /// Fetch GitHub PR metadata and missing PR heads (network). Implies --full.
+    /// Fetch authoritative GitHub PR metadata and missing PR heads (network).
+    /// Implies --full.
     #[arg(long)]
     fetch_prs: bool,
     /// Print nothing on success (text output only).
@@ -318,7 +320,8 @@ enum HistoryCommand {
 struct HistoryIndexArgs {
     #[command(flatten)]
     repo: RepoArgs,
-    /// Fetch PR metadata via gh and missing PR head objects (network access).
+    /// Fetch authoritative PR metadata via gh and missing PR head objects
+    /// (network access). Without it, PRs are inferred from merge/squash commits.
     #[arg(long)]
     fetch_prs: bool,
     /// Do not print step, progress or ETA lines to stderr.
@@ -461,10 +464,11 @@ struct PhaseProgress {
     last_time: Instant,
     last_print: Instant,
     rate: f64,
+    cumulative: bool,
 }
 
 impl PhaseProgress {
-    fn new(total: usize) -> Self {
+    fn new(total: usize, cumulative: bool) -> Self {
         let now = Instant::now();
         Self {
             total,
@@ -473,6 +477,7 @@ impl PhaseProgress {
             last_time: now,
             last_print: now,
             rate: 0.0,
+            cumulative,
         }
     }
 }
@@ -516,24 +521,31 @@ impl ProgressPrinter {
             return;
         }
         let now = Instant::now();
-        let delta_time = now.duration_since(phase.last_time).as_secs_f64();
-        let delta_done = done.saturating_sub(phase.done) as f64;
-        if delta_time > 0.0 && delta_done > 0.0 {
-            let instant_rate = delta_done / delta_time;
-            phase.rate = if phase.rate > 0.0 {
-                phase.rate * 0.7 + instant_rate * 0.3
-            } else {
-                instant_rate
-            };
+        if phase.cumulative {
+            let elapsed = now.duration_since(phase.started).as_secs_f64();
+            if elapsed > 0.0 && done > 0 {
+                phase.rate = done as f64 / elapsed;
+            }
+        } else {
+            let delta_time = now.duration_since(phase.last_time).as_secs_f64();
+            let delta_done = done.saturating_sub(phase.done) as f64;
+            if delta_time > 0.0 && delta_done > 0.0 {
+                let instant_rate = delta_done / delta_time;
+                phase.rate = if phase.rate > 0.0 {
+                    phase.rate * 0.7 + instant_rate * 0.3
+                } else {
+                    instant_rate
+                };
+            }
+            if phase.rate <= 0.0 && done > 0 {
+                let elapsed = now.duration_since(phase.started).as_secs_f64();
+                if elapsed > 0.0 {
+                    phase.rate = done as f64 / elapsed;
+                }
+            }
         }
         phase.done = done;
         phase.last_time = now;
-        if phase.rate <= 0.0 && done > 0 {
-            let elapsed = now.duration_since(phase.started).as_secs_f64();
-            if elapsed > 0.0 {
-                phase.rate = done as f64 / elapsed;
-            }
-        }
         let elapsed = now.duration_since(phase.started).as_secs_f64();
         let remaining = phase.total.saturating_sub(done);
         let eta = if phase.rate > 0.0 {
@@ -554,13 +566,14 @@ impl ProgressPrinter {
         let Some(step) = step else {
             return;
         };
+        let enough_data = !phase.cumulative || done * 100 >= phase.total * 5;
         eprintln!(
             "{} {label} {done}/{} · {percent}% · {}/s · elapsed {} · ETA {}",
             self.step(step),
             phase.total,
             format_rate(phase.rate),
             format_duration(elapsed),
-            if phase.rate > 0.0 {
+            if phase.rate > 0.0 && enough_data {
                 format_duration(eta)
             } else {
                 "…".to_string()
@@ -577,17 +590,19 @@ impl ProgressSink for ProgressPrinter {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match event {
             ProgressEvent::FilesDiscovered { total } => {
-                state.tree = Some(PhaseProgress::new(total));
+                state.tree = Some(PhaseProgress::new(total, false));
                 if let Some(step) = self.tree_step {
                     eprintln!("{} files found: {}", self.step(step), format_number(total));
                 }
             }
             ProgressEvent::FilesProcessed { done, total } => {
-                let phase = state.tree.get_or_insert_with(|| PhaseProgress::new(total));
+                let phase = state
+                    .tree
+                    .get_or_insert_with(|| PhaseProgress::new(total, false));
                 self.print_phase(self.tree_step, "files", phase, done);
             }
             ProgressEvent::ReferencesStarted { total } => {
-                state.references = Some(PhaseProgress::new(total));
+                state.references = Some(PhaseProgress::new(total, false));
                 if let Some(step) = self.tree_step {
                     eprintln!(
                         "{} scanning references: {} files",
@@ -599,7 +614,7 @@ impl ProgressSink for ProgressPrinter {
             ProgressEvent::ReferencesProcessed { done, total } => {
                 let phase = state
                     .references
-                    .get_or_insert_with(|| PhaseProgress::new(total));
+                    .get_or_insert_with(|| PhaseProgress::new(total, false));
                 self.print_phase(self.tree_step, "reference files", phase, done);
             }
             ProgressEvent::HistoryRefs { count } => {
@@ -631,7 +646,7 @@ impl ProgressSink for ProgressPrinter {
                 }
             }
             ProgressEvent::CommitsFound { count } => {
-                state.commits = Some(PhaseProgress::new(count));
+                state.commits = Some(PhaseProgress::new(count, true));
                 if let Some(step) = self.history_step {
                     eprintln!(
                         "{} commits found: {}",
@@ -643,7 +658,7 @@ impl ProgressSink for ProgressPrinter {
             ProgressEvent::CommitsProcessed { done, total } => {
                 let phase = state
                     .commits
-                    .get_or_insert_with(|| PhaseProgress::new(total));
+                    .get_or_insert_with(|| PhaseProgress::new(total, true));
                 self.print_phase(self.history_step, "commits", phase, done);
             }
         }
@@ -771,6 +786,33 @@ fn format_rate(value: f64) -> String {
     format_number(value.round().max(0.0) as usize)
 }
 
+fn pull_request_source_text(summary: &HistorySummary) -> String {
+    let mut parts = Vec::new();
+    if summary.github_pull_requests > 0 {
+        parts.push(format!(
+            "{} GitHub",
+            format_number(summary.github_pull_requests)
+        ));
+    }
+    if summary.inferred_pull_requests > 0 {
+        parts.push(format!(
+            "{} inferred",
+            format_number(summary.inferred_pull_requests)
+        ));
+    }
+    if summary.local_ref_pull_requests > 0 {
+        parts.push(format!(
+            "{} local ref",
+            format_number(summary.local_ref_pull_requests)
+        ));
+    }
+    if parts.is_empty() {
+        "0".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 fn render_project_summary(summary: &ProjectIndexSummary) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "indexed project {}", summary.root);
@@ -801,14 +843,18 @@ fn render_project_summary(summary: &ProjectIndexSummary) -> String {
     );
     let _ = writeln!(
         out,
-        "        {} roots · {} merges · {} branches · {} remotes · {} tags · {} PR refs · GitHub PRs {}",
+        "        {} roots · {} merges · {} branches · {} remotes · {} tags · {} PR refs",
         summary.history.roots,
         summary.history.merges,
         summary.history.branches,
         summary.history.remotes,
         summary.history.tags,
-        summary.history.pull_refs,
-        if summary.fetch_prs { "fetched" } else { "local only" }
+        summary.history.pull_refs
+    );
+    let _ = writeln!(
+        out,
+        "prs     {}",
+        pull_request_source_text(&summary.history)
     );
     if let (Some(first), Some(last)) = (
         &summary.history.earliest_commit,
@@ -1454,6 +1500,7 @@ pub(crate) fn render_history_summary(summary: &HistorySummary) -> String {
         summary.roots,
         summary.merges
     );
+    let _ = writeln!(out, "prs: {}", pull_request_source_text(summary));
     if let (Some(first), Some(last)) = (&summary.earliest_commit, &summary.latest_commit) {
         let _ = writeln!(out, "span: {first} → {last}");
     }

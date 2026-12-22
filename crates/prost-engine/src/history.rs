@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -28,6 +29,8 @@ use crate::git;
 use crate::progress::{ProgressEvent, ProgressSink};
 
 const LOG_FORMAT: &str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1d";
+const HISTORY_CHUNK_THRESHOLD: usize = 4_096;
+const HISTORY_CHUNK_SIZE: usize = 1_000;
 
 fn unix_ms() -> u64 {
     SystemTime::now()
@@ -142,6 +145,122 @@ fn local_prs(refs: &[HistoryRef]) -> Vec<HistoryPullRequest> {
             .or_insert_with(|| HistoryPullRequest::from_local_ref(number, reference.oid.clone()));
     }
     by_number.into_values().collect()
+}
+
+fn parse_squash_subject(subject: &str) -> Option<(String, u64)> {
+    let subject = subject.trim_end();
+    if !subject.ends_with(')') {
+        return None;
+    }
+    let open = subject.rfind(" (#")?;
+    let number = &subject[open + 3..subject.len() - 1];
+    if number.is_empty() || !number.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    let title = subject[..open].trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((title.to_string(), number.parse().ok()?))
+}
+
+fn infer_pr_from_commit(
+    commit: &HistoryCommit,
+    slug: Option<&str>,
+) -> Option<(u8, HistoryPullRequest)> {
+    if let Some(rest) = commit.subject.strip_prefix("Merge pull request #") {
+        let digits: String = rest
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() {
+            let number = digits.parse::<u64>().ok()?;
+            let after = &rest[digits.len()..];
+            let head_ref = after
+                .strip_prefix(" from ")
+                .map(str::trim)
+                .filter(|head| !head.is_empty())
+                .map(|head| {
+                    head.split_once('/')
+                        .map(|(_, branch)| branch)
+                        .unwrap_or(head)
+                        .to_string()
+                });
+            let title = commit
+                .body
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_string);
+            return Some((
+                2,
+                HistoryPullRequest {
+                    number,
+                    title,
+                    state: Some("merged".to_string()),
+                    author: None,
+                    base_ref: None,
+                    head_ref,
+                    base_oid: commit.parents.first().cloned(),
+                    head_oid: commit.parents.get(1).cloned(),
+                    url: slug.map(|slug| format!("https://github.com/{slug}/pull/{number}")),
+                    created_at: None,
+                    updated_at: Some(commit.committed_at.clone()),
+                    merged_at: Some(commit.committed_at.clone()),
+                    body: None,
+                    source: "inferred-merge".to_string(),
+                },
+            ));
+        }
+    }
+    if commit.parents.len() == 1 {
+        if let Some((title, number)) = parse_squash_subject(&commit.subject) {
+            return Some((
+                1,
+                HistoryPullRequest {
+                    number,
+                    title: Some(title),
+                    state: Some("merged".to_string()),
+                    author: Some(commit.author_name.clone()),
+                    base_ref: None,
+                    head_ref: None,
+                    base_oid: commit.parents.first().cloned(),
+                    head_oid: None,
+                    url: slug.map(|slug| format!("https://github.com/{slug}/pull/{number}")),
+                    created_at: None,
+                    updated_at: Some(commit.committed_at.clone()),
+                    merged_at: Some(commit.committed_at.clone()),
+                    body: if commit.body.trim().is_empty() {
+                        None
+                    } else {
+                        Some(commit.body.clone())
+                    },
+                    source: "inferred-squash".to_string(),
+                },
+            ));
+        }
+    }
+    None
+}
+
+fn infer_prs(commits: &[HistoryCommit], slug: Option<&str>) -> BTreeMap<u64, HistoryPullRequest> {
+    let mut by_number: BTreeMap<u64, (u8, HistoryPullRequest)> = BTreeMap::new();
+    for commit in commits {
+        let Some((confidence, pr)) = infer_pr_from_commit(commit, slug) else {
+            continue;
+        };
+        let replace = by_number
+            .get(&pr.number)
+            .map(|(existing, _)| confidence >= *existing)
+            .unwrap_or(true);
+        if replace {
+            by_number.insert(pr.number, (confidence, pr));
+        }
+    }
+    by_number
+        .into_iter()
+        .map(|(number, (_, pr))| (number, pr))
+        .collect()
 }
 
 fn github_slug(root: &Path) -> Option<String> {
@@ -533,6 +652,93 @@ fn read_log_streaming(
     Ok(commits)
 }
 
+fn read_log_chunk(
+    root: &Path,
+    base_args: &[&str],
+    oids: &[String],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<HistoryCommit>> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<&str> = base_args.to_vec();
+    args.push("--no-walk=unsorted");
+    args.push("--stdin");
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to run chunked git log")?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("chunked git log did not expose stdin")?;
+    let mut input = oids.join("\n");
+    input.push('\n');
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+        let _ = stdin.flush();
+    });
+    let output = child
+        .wait_with_output()
+        .context("failed to finish chunked git log")?;
+    let _ = writer.join();
+    if !output.status.success() {
+        bail!(
+            "git log chunk failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(parse_log(&output.stdout, warnings))
+}
+
+fn load_commits_chunked(
+    root: &Path,
+    base_args: &[&str],
+    oids: &[String],
+    chunk_size: usize,
+    total: usize,
+    progress: Option<&dyn ProgressSink>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<HistoryCommit>> {
+    let done = AtomicUsize::new(0);
+    // Use a dedicated pool: chunk workers block on git subprocesses, so using
+    // the global Rayon pool would starve the tree reference scan that overlaps
+    // this history build.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .build()
+        .context("failed to build history worker pool")?;
+    let results: Vec<Result<(Vec<HistoryCommit>, Vec<String>)>> = pool.install(|| {
+        oids.par_chunks(chunk_size)
+            .map(|chunk| {
+                let mut local_warnings = Vec::new();
+                let commits = read_log_chunk(root, base_args, chunk, &mut local_warnings)?;
+                if let Some(progress) = progress {
+                    let completed =
+                        done.fetch_add(commits.len(), Ordering::Relaxed) + commits.len();
+                    progress.emit(ProgressEvent::CommitsProcessed {
+                        done: completed,
+                        total,
+                    });
+                }
+                Ok((commits, local_warnings))
+            })
+            .collect()
+    });
+    let mut commits = Vec::new();
+    for result in results {
+        let (chunk, mut local_warnings) = result?;
+        commits.extend(chunk);
+        warnings.append(&mut local_warnings);
+    }
+    Ok(commits)
+}
+
 fn attach_refs(commits: &mut [HistoryCommit], refs: &[HistoryRef]) {
     let by_oid: BTreeMap<String, usize> = commits
         .iter()
@@ -580,11 +786,11 @@ pub fn build_with_progress(
             let merged = merge_pr(pr_map.remove(&pr.number), pr);
             pr_map.insert(merged.number, merged);
         }
-    }
-    if let Some(progress) = progress {
-        progress.emit(ProgressEvent::PullRequestsFound {
-            count: pr_map.len(),
-        });
+        if let Some(progress) = progress {
+            progress.emit(ProgressEvent::PullRequestsFound {
+                count: pr_map.len(),
+            });
+        }
     }
 
     let format_arg = format!("--format={LOG_FORMAT}");
@@ -595,25 +801,24 @@ pub fn build_with_progress(
         .collect();
     roots.push(head.as_str());
 
-    // The count is only used for progress. `git log` itself is the authoritative
-    // read; the extra rev-list walk is skipped when progress is disabled.
-    let mut commit_total = None;
     if let Some(progress) = progress {
         progress.emit(ProgressEvent::CommitsCounting);
-        let mut count_args: Vec<&str> = vec!["rev-list", "--count"];
-        count_args.extend(roots.iter().copied());
-        if let Ok(output) = git::run_git(root, &count_args) {
-            if let Ok(count) = String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .parse::<usize>()
-            {
-                commit_total = Some(count);
-                progress.emit(ProgressEvent::CommitsFound { count });
-            }
-        }
+    }
+    let mut rev_args: Vec<&str> = vec!["rev-list", "--date-order"];
+    rev_args.extend(roots.iter().copied());
+    let rev_output = git::run_git(root, &rev_args)?;
+    let oids: Vec<String> = String::from_utf8_lossy(&rev_output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let total = oids.len();
+    if let Some(progress) = progress {
+        progress.emit(ProgressEvent::CommitsFound { count: total });
     }
 
-    let mut args: Vec<&str> = vec![
+    let base_args: Vec<&str> = vec![
         "-c",
         "core.quotePath=false",
         "log",
@@ -625,9 +830,6 @@ pub fn build_with_progress(
         "--diff-merges=first-parent",
         "--root",
     ];
-    // Explicit ref tips (rather than --all) keep refs/stash and notes out of
-    // project history while still walking every branch, remote, tag and PR ref.
-    args.extend(roots);
     if git::run_git(root, &["rev-parse", "--is-shallow-repository"])
         .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
         .unwrap_or(false)
@@ -636,16 +838,43 @@ pub fn build_with_progress(
             "repository is shallow; history before the shallow boundary is unavailable".to_string(),
         );
     }
-    let mut commits = if let (Some(progress), Some(total)) = (progress, commit_total) {
+    let mut commits = if total >= HISTORY_CHUNK_THRESHOLD {
+        load_commits_chunked(
+            root,
+            &base_args,
+            &oids,
+            HISTORY_CHUNK_SIZE,
+            total,
+            progress,
+            &mut warnings,
+        )?
+    } else if let Some(progress) = progress {
+        let mut args = base_args.clone();
+        args.extend(roots.iter().copied());
         read_log_streaming(root, &args, total, progress, &mut warnings)?
     } else {
+        let mut args = base_args;
+        args.extend(roots.iter().copied());
         let output = git::run_git(root, &args)?;
         parse_log(&output.stdout, &mut warnings)
     };
-    // Without --reverse, git can stream commits as it walks; restore the
+    // `rev-list --date-order` and `log --date-order` are newest-first; restore the
     // oldest-first index order that the rest of the API expects.
     commits.reverse();
     attach_refs(&mut commits, &refs);
+
+    if !fetch_prs {
+        let slug = github_slug(root);
+        for (number, pr) in infer_prs(&commits, slug.as_deref()) {
+            let merged = merge_pr(pr_map.remove(&number), pr);
+            pr_map.insert(merged.number, merged);
+        }
+        if let Some(progress) = progress {
+            progress.emit(ProgressEvent::PullRequestsFound {
+                count: pr_map.len(),
+            });
+        }
+    }
 
     let mut prs: Vec<HistoryPullRequest> = pr_map.into_values().collect();
     prs.sort_by_key(|pr| pr.number);
@@ -908,5 +1137,67 @@ pub fn search(index: &HistoryIndex, query: &str, limit: usize) -> HistorySearchR
         commits: commit_hits,
         prs: pr_hits,
         hits_truncated: !unlimited && (total_commits > limit || total_prs > limit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn chunked_log_preserves_rev_list_order() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "user.email", "chunk@example.test"]);
+        git(root, &["config", "user.name", "Chunk Test"]);
+        git(root, &["config", "commit.gpgsign", "false"]);
+        for index in 0..5 {
+            fs::write(root.join(format!("f{index}.txt")), format!("{index}\n")).unwrap();
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "-q", "-m", &format!("commit {index}")]);
+        }
+        let oids: Vec<String> = git(root, &["rev-list", "--date-order", "HEAD"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(oids.len(), 5);
+        let format_arg = format!("--format={LOG_FORMAT}");
+        let base_args: Vec<&str> = vec![
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--date-order",
+            "--no-color",
+            &format_arg,
+            "--name-status",
+            "-M",
+            "--diff-merges=first-parent",
+            "--root",
+        ];
+        let mut warnings = Vec::new();
+        let commits =
+            load_commits_chunked(root, &base_args, &oids, 2, oids.len(), None, &mut warnings)
+                .unwrap();
+        let actual: Vec<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
+        assert_eq!(actual, oids);
     }
 }

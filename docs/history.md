@@ -5,7 +5,9 @@ and pull-request history. It does not replace the current-tree index used by
 `context`; semantic change detection remains on demand through cdiff.
 
 ```bash
-# one command: current tree + full history + one combined summary
+# one command: current tree + full history + inferred PRs (local)
+prost index --full
+# authoritative GitHub PR metadata (network)
 prost index --full --fetch-prs
 
 # history only
@@ -18,9 +20,9 @@ prost history search "src/db.ts" --limit 10 --format toon
 ```
 
 `prost index --full` builds both the current-tree index and the history index;
-`--fetch-prs` adds GitHub PR metadata and implies `--full`. The combined summary
-is printed at the end (use `--format json` or `--format toon` for the typed
-`ProjectIndexSummary`).
+`--fetch-prs` adds authoritative GitHub PR metadata and implies `--full`. The
+combined summary is printed at the end (use `--format json` or `--format toon`
+for the typed `ProjectIndexSummary`).
 
 `prost index` and `prost history index` stream numbered steps, counts and a live
 ETA to stderr by default. The history stage reports git refs, PR discovery, the
@@ -46,6 +48,7 @@ commit:
 The history index also stores:
 
 - branches, remote branches, tags and local PR refs;
+- inferred pull requests from merge/squash commit messages;
 - pull requests from GitHub when `--fetch-prs` is used;
 - local PR refs such as `refs/pull/7/head` or
   `refs/remotes/origin/pr/7`.
@@ -68,8 +71,15 @@ Those commands still run cdiff for the requested commit or range.
 ## Pull requests and network access
 
 Without `--fetch-prs` the command is strictly local. It discovers PRs from
-local PR refs and stores number and head commit, with title/state/author left
-unknown if they are not available locally.
+local PR refs and also infers them from commit messages:
+
+- `Merge pull request #48 from owner/branch` gives number, title (merge body),
+  merged state, head ref and merge-parent commits;
+- a squash-style subject ending in ` (#51)` gives number, title and author.
+
+Inferred PRs are marked `inferred-merge` or `inferred-squash`. They are local
+evidence, not GitHub's authoritative state. PRs with no merge/squash commit
+(including open PRs) still require `--fetch-prs` for authoritative metadata.
 
 `--fetch-prs` explicitly opts into network access:
 
@@ -85,6 +95,29 @@ unauthenticated, use the local mode, or authenticate `gh` and retry.
 
 Merged PRs are reported with state `merged` even though GitHub's REST API
 reports them as `closed` with a non-null `merged_at`.
+
+PR source counts are exposed as `github_pull_requests`,
+`inferred_pull_requests` and `local_ref_pull_requests` in the history summary, so
+inferred PRs are never mistaken for GitHub-confirmed metadata.
+
+## Large histories
+
+Commit selection starts with one `git rev-list --date-order` pass. For 4,096 or
+more commits, the resulting ids are split into 1,000-commit chunks and read by
+parallel `git log --no-walk=unsorted --stdin` workers, one per chunk. Each chunk
+is parsed independently, chunks are concatenated in list order, and the result
+is reversed to the oldest-first index order. Smaller histories keep the single
+streaming reader.
+
+On a 10,000-commit sample from a 157,610-commit monorepo, with Git 2.98.0:
+
+- one `git log` process: 4.53 s;
+- ten chunk processes: 0.99 s (~4.6× faster).
+
+The same repo was also the local PR-inference test: 29,097 merge-PR messages
+and 1,083 squash-style subjects yielded 20,342 unique PR numbers, about 87% of
+the 23,320 PRs reported by GitHub. The 157k-commit local history build then took
+11.8 s of engine time on ten threads.
 
 ## Search
 
