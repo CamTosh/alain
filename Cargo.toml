@@ -1,8 +1,8 @@
 [workspace]
 members = [
-  "crates/prost-core",
-  "crates/prost-engine",
-  "crates/prost-cli",
+  "crates/alain-core",
+  "crates/alain-engine",
+  "crates/alain",
 ]
 resolver = "2"
 
@@ -10,7 +10,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/CamTosh/prost"
+repository = "https://github.com/CamTosh/alain"
 authors = ["CamTosh"]
 rust-version = "1.87"
 

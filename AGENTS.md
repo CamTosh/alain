@@ -1,6 +1,6 @@
-# Prost for coding agents
+# Alain for coding agents
 
-If you are an agent working in a repository with Prost available, use it before
+If you are an agent working in a repository with Alain available, use it before
 reading code.
 
 ## Before you edit
@@ -9,7 +9,7 @@ Call `context` with the task, a revision or an inline diff. MCP tools default
 to JSON; pass `format: "toon"` when token cost matters, or `format: "text"` for
 the human renderer.
 
-On first use of a repository, `prost index --full` builds the current tree and
+On first use of a repository, `alain index --full` builds the current tree and
 full commit history, infers PRs from merge/squash commit messages, and prints
 one combined summary. Add `--fetch-prs` only when authoritative GitHub PR
 metadata is needed; it is network-bound and slow on PR-heavy repositories. Index
@@ -23,7 +23,7 @@ logs or structured stdout.
 or, from a shell:
 
 ```bash
-prost context "fix retry billing" --json
+alain context "fix retry billing" --json
 ```
 
 Read the returned declarations first. Use `refs` or `impact` before changing a
@@ -38,12 +38,15 @@ test, task match or diff hunk.
   that references are lexical.
 - If a changed file appears in `coverage.unparsed_changed_files`, do not claim
   the pack covers it.
-- After editing files, call the MCP `refresh` tool (or `prost index`) before the
+- After editing files, call the MCP `refresh` tool (or `alain index`) before the
   next context call. The warm index is a snapshot.
-- For prior art, use `prost history search "<terms>"` after a history index has
-  been built. `prost history index --fetch-prs` is the explicit network opt-in.
+- For prior art, use `alain history search "<terms>"` after a history index has
+  been built. `alain history index --fetch-prs` is the explicit network opt-in.
+- For rationale and ownership, use `alain why <path|symbol>` and
+  `alain owners <path>`. History is file/path-level; owners are CODEOWNERS plus
+  historical git authors, not a current team roster. Report their coverage.
 
-## Working on Prost itself
+## Working on Alain itself
 
 - Run `cargo test --workspace`, `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`.
@@ -53,8 +56,8 @@ test, task match or diff hunk.
 - Parser/diff behaviour belongs to the cdiff crates (`sd-*` from crates.io). Do
   not silently fork parser semantics; change cdiff upstream and bump the
   dependency.
-- Full-index runs live in `bench/`; agent-level claims require an actual
-  measured harness.
+- Correctness comes before efficiency. Do not add token-savings claims without
+  evidence; the product claim is evidence, coverage and memory.
 - Ranking changes must update or justify the reviewed canary pack in
   `eval/canary/retry_billing/`. Blessing a new canary is a reviewed diff, not a
   rubber stamp.

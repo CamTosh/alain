@@ -1,0 +1,30 @@
+[package]
+name = "alain-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+keywords = ["code-search", "codebase", "memory", "git", "context"]
+categories = ["development-tools"]
+readme = "README.md"
+description = "Local index, git history, memory evidence and context packing for Alain"
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+sd-core = "0.3.2"
+sd-engine = "0.3.2"
+sd-git = "0.3.2"
+sd-lang = "0.3.2"
+globset.workspace = true
+alain-core = { version = "0.1.0", path = "../alain-core" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

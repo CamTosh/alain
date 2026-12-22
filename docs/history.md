@@ -1,30 +1,30 @@
 # Full history index
 
-`prost history index` builds an optional index of the project's complete commit
+`alain history index` builds an optional index of the project's complete commit
 and pull-request history. It does not replace the current-tree index used by
 `context`; semantic change detection remains on demand through cdiff.
 
 ```bash
 # one command: current tree + full history + inferred PRs (local)
-prost index --full
+alain index --full
 # authoritative GitHub PR metadata (network)
-prost index --full --fetch-prs
+alain index --full --fetch-prs
 
 # history only
-prost history index
-prost history index --fetch-prs
+alain history index
+alain history index --fetch-prs
 
-prost history status
-prost history search "watch sources"
-prost history search "src/db.ts" --limit 10 --format toon
+alain history status
+alain history search "watch sources"
+alain history search "src/db.ts" --limit 10 --format toon
 ```
 
-`prost index --full` builds both the current-tree index and the history index;
+`alain index --full` builds both the current-tree index and the history index;
 `--fetch-prs` adds authoritative GitHub PR metadata and implies `--full`. The
 combined summary is printed at the end (use `--format json` or `--format toon`
 for the typed `ProjectIndexSummary`).
 
-`prost index` and `prost history index` stream numbered steps, counts and a live
+`alain index` and `alain history index` stream numbered steps, counts and a live
 ETA to stderr by default. The history stage reports git refs, PR discovery, the
 commit count and commit progress; the tree stage reports files and reference
 scanning. ETA is recalculated from the observed rate and tree/history run in
@@ -62,8 +62,8 @@ The history index stores **metadata and changed file names**, not per-commit
 semantic symbol graphs. For a commit's semantic changes use:
 
 ```bash
-prost changed <commit>
-prost context "why did this change" --rev <commit>
+alain changed <commit>
+alain context "why did this change" --rev <commit>
 ```
 
 Those commands still run cdiff for the requested commit or range.
@@ -121,7 +121,7 @@ the 23,320 PRs reported by GitHub. The 157k-commit local history build then took
 
 ## Search
 
-`prost history search QUERY` is case-insensitive and matches across:
+`alain history search QUERY` is case-insensitive and matches across:
 
 - commit subject and body;
 - author name;
@@ -140,7 +140,7 @@ controls the worker pool.
 
 ## Storage and privacy
 
-The index is local at `.prost/history.bin` and is ignored via `.git/info/exclude`
-(and `.gitignore` after `prost init`). It contains commit and PR metadata and
+The index is local at `.alain/history.bin` and is ignored via `.git/info/exclude`
+(and `.gitignore` after `alain init`). It contains commit and PR metadata and
 file paths, not file contents. `--fetch-prs` is the only history mode that uses
 network access.

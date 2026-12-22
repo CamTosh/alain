@@ -1,9 +1,9 @@
-# Prost Context Protocol · v1
+# Alain Context Protocol · v1
 
-**Status:** draft, implemented by Prost v0.1. Do not freeze the specification
+**Status:** draft, implemented by Alain v0.1. Do not freeze the specification
 until a second independent harness consumes or implements it; MCP stdio is the
 compatibility surface until then.
-**Wire contract:** `prost.context/1` response structs.  
+**Wire contract:** `alain.context/1` response structs.  
 **Reference transport:** local MCP stdio (newline-delimited JSON-RPC 2.0,
 MCP protocol version `2024-11-05`). CLI `--format` emits the same objects.
 
@@ -15,7 +15,7 @@ or a code-execution API.
 
 ### MCP stdio
 
-`prost mcp serve --repo <path>` reads one JSON-RPC 2.0 message per line on stdin
+`alain mcp serve --repo <path>` reads one JSON-RPC 2.0 message per line on stdin
 and writes one response per request/notification to stdout. Diagnostics go to
 stderr only.
 
@@ -37,15 +37,16 @@ tool accepts `format: "json"` (default), `"toon"` (token-efficient) or `"text"`
 }
 ```
 
-The server exposes ten tools: `context`, `search`, `refs`, `changed`,
-`impact`, `explain`, `history_status`, `history_search`, `status`, `refresh`.
+The server exposes twelve tools: `context`, `search`, `refs`, `changed`,
+`impact`, `explain`, `why`, `owners`, `history_status`, `history_search`,
+`status`, `refresh`.
 
 ### CLI output
 
 CLI commands default to human text. Every data command accepts
 `--format text|json|toon`; `--json` remains a shorthand for `--format json`,
 `agent` aliases TOON, and `human` aliases text. JSON and TOON print the same
-structured response as the corresponding MCP tool. `prost context --json` is the
+structured response as the corresponding MCP tool. `alain context --json` is the
 reference for third-party bindings. No HTTP endpoint is implemented in v0.1.
 
 ### Output formats
@@ -74,7 +75,7 @@ All revision-bearing tools accept exactly one of these forms:
 | `--since D --until D` / `since`, `until` | date window via `git rev-list --since/--until`; compare first commit's parent with last commit |
 | none | MCP/CLI default for context and changed: `HEAD..worktree` (unless `no_diff`/`--diff`) |
 
-Prost never fetches a PR. Missing local PR refs return an actionable error.
+Alain never fetches a PR. Missing local PR refs return an actionable error.
 Dates are passed to git's date parser; an empty selection is an error, not an
 empty pack. A raw unified diff (`--diff file|string`) is accepted as lexical
 evidence and labelled `changed.source = "diff"`.
@@ -97,7 +98,7 @@ Response (`ContextResponse`):
 
 | Field | Meaning |
 |---|---|
-| `protocol` | `prost.context/1` |
+| `protocol` | `alain.context/1` |
 | `task`, `budget`, `tokens` | Echo and estimated total of included items |
 | `items` | Ordered `ContextItem`s: id, path, symbol (optional), line range, role, reasons, score, estimated tokens, changed/test flags, reference count, truncated flag, text |
 | `stats` | files, declarations, tests, changed files/symbols |
@@ -159,9 +160,30 @@ Input: `symbol`. Returns definitions, counts, consumers, tests, the five most
 recent commits touching the first definition's file, a summary and coverage.
 History is git-backed; it is not part of the index.
 
+## `why` and `owners`
+
+These are the local memory tools. They do not call a model or the network.
+
+- `why`: input `target` (an existing file/directory or declaration name),
+  `limit` (recent commits per resolved path, default 10), `format`. Returns the
+  resolved paths, definitions (for a symbol), recent commits with author, date,
+  subject, optional body and inferred pull request, per-path `owners` evidence,
+  a summary and `WhyCoverage`. History is file/path-level, not line-level blame.
+  PR titles and URLs use the local history index when it exists; otherwise they
+  are inferred from merge/squash commit subjects.
+- `owners`: input `path` (an existing file/directory), `format`. Returns the
+  CODEOWNERS file, every matching rule with its line and selected flag, the
+  effective owners from the last match, historical git authors with commit
+  counts and last dates, a summary and `OwnersCoverage`.
+
+Both return actionable errors for a missing path, a path outside the repository
+or an unmatched declaration. CODEOWNERS may be stale; authors are historical
+evidence, not a current team roster. Reviewers, issue trackers and ADRs are not
+included.
+
 ## `history_status` and `history_search`
 
-These tools read the optional history index built by `prost history index`.
+These tools read the optional history index built by `alain history index`.
 They are local reads and do not rebuild or fetch anything.
 
 - `history_status`: no arguments beyond `format`; returns commit/ref/PR counts
@@ -171,7 +193,7 @@ They are local reads and do not rebuild or fetch anything.
   changed file paths, refs and PR metadata.
 - If no history index exists, both return an actionable tool error.
 
-The history index itself is CLI-only: `prost history index [--fetch-prs]`.
+The history index itself is CLI-only: `alain history index [--fetch-prs]`.
 `--fetch-prs` is the only network opt-in in the product.
 
 ## `status` and `refresh`
@@ -216,12 +238,14 @@ The response envelope and coverage object are outside the item budget.
 
 For a fixed index, task, revision, diff, include_tests and budget, `context`,
 `search`, `refs`, `impact` and `explain` responses are stable and contain no
-run timestamps. Hash order is never emitted; all lists have an explicit sort.
+run timestamps. `why` and `owners` are deterministic for a fixed git/CODEOWNERS
+snapshot and request. Hash order is never emitted; all lists have an explicit
+sort.
 
 ## Conformance checklist for v1 (draft)
 
 - [x] context `tokens <= budget` and at least one reason per item
-- [x] coverage ledger in every context/refs/impact/explain/search response
+- [x] coverage ledger in every context/refs/impact/explain/search/why/owners response
 - [x] changed source labelled (`cdiff` / `diff` / `none`)
 - [x] exact-first search mode reported
 - [x] local-only response path; no network or model calls in protocol operations

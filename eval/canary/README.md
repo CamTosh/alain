@@ -15,7 +15,7 @@ The engine test builds a temporary git repository from these files and compares
 the response to `expected.json`. To change the canary deliberately:
 
 ```bash
-PROST_BLESS_CANARY=1 cargo test -p prost-engine --test canary
+ALAIN_BLESS_CANARY=1 cargo test -p alain-engine --test canary
 git diff eval/canary
 ```
 

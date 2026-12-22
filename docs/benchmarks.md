@@ -7,13 +7,13 @@ generator. This page records the v0.1 baseline.
 
 - Apple M1 Pro, 10 cores, 32 GB RAM, macOS 26.5.2.
 - macOS Low Power Mode enabled; absolute timings are conservative.
-- Release build (`cargo build --release -p prost-cli`).
+- Release build (`cargo build --release -p alain`).
 - Warm in-memory index for the query rows.
 - 2026-12-22.
 
 ## Synthetic corpus
 
-`bench/generate_synthetic.py /tmp/prost-1m 1000`:
+`bench/generate_synthetic.py /tmp/alain-1m 1000`:
 
 - 1,000 TypeScript modules plus a shared module;
 - 1,042,003 lines;
@@ -36,7 +36,7 @@ row; do not quote it as the diff-aware number.
 
 ## Thread scaling
 
-Measured with `prost --threads N bench --repo /tmp/prost-1m ...`, one run per
+Measured with `alain --threads N bench --repo /tmp/alain-1m ...`, one run per
 thread count on the M1 Pro. Cold indexing and task-only context are p50 of the
 timed context samples.
 
@@ -53,7 +53,7 @@ parallel pass scans identifiers against the global name table. Context task
 matching and history search use fixed-size shards and local top-K merges; the
 merge is deterministic. Above ten threads the machine has no more cores to give.
 
-## Prost repository
+## Alain repository
 
 At v0.1 (50 files, 1,148 declarations, 14,822 references):
 
@@ -67,11 +67,11 @@ At v0.1 (50 files, 1,148 declarations, 14,822 references):
 ## Reproduce
 
 ```bash
-cargo build --release -p prost-cli
-./target/release/prost bench --repo . --iterations 30 --json
+cargo build --release -p alain
+./target/release/alain bench --repo . --iterations 30 --json
 
-python3 bench/generate_synthetic.py /tmp/prost-1m 1000
-./target/release/prost bench --repo /tmp/prost-1m --iterations 10 \
+python3 bench/generate_synthetic.py /tmp/alain-1m 1000
+./target/release/alain bench --repo /tmp/alain-1m --iterations 10 \
   --query computeScore_500_1 --task "update computeScore_500_1" --json
 ```
 
@@ -82,7 +82,7 @@ artifact. CI timings are a smoke signal, not the baseline above.
 
 The agent-level harness (tool calls, prompt/completion tokens, wall-clock,
 success and false negatives on 20 real tasks) is not implemented. The
-`bench/README.md` describes the planned design. Until then, Prost makes no
+`bench/README.md` describes the planned design. Until then, Alain makes no
 agent-level token or latency claim.
 
 ## Real-project trial
@@ -130,7 +130,7 @@ One large production monorepo. History reader measurements use Git 2.98.0.
 The single process is the baseline; ten chunk processes use the 10-core machine
 and run the same diff work. Chunking is applied at 4,096+ commits.
 
-The full local build (`prost index --full --threads 10`, no GitHub fetch) then
+The full local build (`alain index --full --threads 10`, no GitHub fetch) then
 completed in:
 
 - tree: 2,646 ms (9,968 indexed files, 76,901 symbols, 2,120,423 references,

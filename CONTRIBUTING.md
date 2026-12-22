@@ -1,6 +1,6 @@
 # Contributing
 
-Prost is a local-first developer tool. Small, deterministic, well-covered
+Alain is a local-first developer tool. Small, deterministic, well-covered
 changes beat big speculative ones.
 
 ## Setup
@@ -26,7 +26,7 @@ Also run the micro benchmark if you touch indexing, ranking or reference
 lookup:
 
 ```bash
-cargo run --release -p prost-cli -- bench --repo . --iterations 30 --json
+cargo run --release -p alain -- bench --repo . --iterations 30 --json
 ```
 
 ## Rules
@@ -49,26 +49,26 @@ cargo run --release -p prost-cli -- bench --repo . --iterations 30 --json
 ## Adding a language
 
 1. Add or update the adapter in cdiff upstream and publish a cdiff release.
-2. Bump the `sd-core`/`sd-lang` dependency versions in Prost.
-3. Update the capability matrix/docs in cdiff and Prost if the disclosure changed.
+2. Bump the `sd-core`/`sd-lang` dependency versions in Alain.
+3. Update the capability matrix/docs in cdiff and Alain if the disclosure changed.
 4. Run the full workspace tests and a cold-index benchmark.
 
 ## Benchmarks and claims
 
 Publish what is measured. Include corpus, hardware, command and raw JSON. Do not
-mix engine-only timings with process wall-clock, and do not claim agent-level
-savings until the macro harness has measured them.
+mix engine-only timings with process wall-clock. Do not claim token savings;
+Alain's promise is evidence and correctness, not efficiency.
 
 Ranking changes must also keep or deliberately update the reviewed canary pack:
 
 ```bash
-cargo test -p prost-engine --test canary
+cargo test -p alain-engine --test canary
 # only after review:
-PROST_BLESS_CANARY=1 cargo test -p prost-engine --test canary
+ALAIN_BLESS_CANARY=1 cargo test -p alain-engine --test canary
 ```
 
-The next release is gated by the evaluation in
-[docs/evaluation.md](docs/evaluation.md), not by feature count.
+Correctness work is evaluated against [docs/evaluation.md](docs/evaluation.md),
+not by feature count or a token score.
 
 ## License
 

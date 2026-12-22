@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "prost": {
-      "command": "prost",
+    "alain": {
+      "command": "alain",
       "args": ["mcp", "serve", "--repo", "."]
     }
   }

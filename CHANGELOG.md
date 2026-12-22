@@ -5,17 +5,23 @@
 - Removed the in-tree `vendor/` tree; semantic parsing and diffing now use the
   published cdiff crates (`sd-core`, `sd-lang`, `sd-git`, `sd-engine` 0.3.2)
   from crates.io.
-- Renamed the project and command to **Prost** (previously the Ocell working
-  name). Crates are `prost-core`, `prost-engine` and `prost-cli`; the binary is
-  `prost`; on-disk paths are `.prost.toml` and `.prost/`; the protocol string is
-  `prost.context/1`. Naming constraints are in [docs/naming.md](docs/naming.md).
+- Renamed the project and command to **Alain** (previously Ocell and Prost).
+  Crates are `alain-core`, `alain-engine` and `alain`; the binary is `alain`;
+  on-disk paths are `.alain.toml` and `.alain/`; the protocol string is
+  `alain.context/1`. The story and namespace check are in
+  [docs/naming.md](docs/naming.md).
+- Added the first codebase-memory commands: `alain owners` resolves CODEOWNERS
+  and historical git authors for a path; `alain why` returns recent commits,
+  authors, inferred pull requests and ownership for a path or declaration. Both
+  expose coverage, and both are available as MCP tools.
+- Reframed the project around correctness before efficiency: the token-count
+  claim is not a product promise, and `docs/evaluation.md` now describes
+  correctness, provenance and coverage evaluation.
 - Added a reviewed canary pack at
   [eval/canary/retry_billing](eval/canary/retry_billing/expected.json) and a
   regression test. Blessing a changed pack is an explicit, reviewed action.
-- Added [docs/evaluation.md](docs/evaluation.md): false-negative, noise,
-  staleness, files-read-to-diff and agent-level gates. The roadmap now makes
-  evaluation the v0.2 gate; history stays lazy and the protocol spec waits for a
-  second independent harness.
+- Added [docs/evaluation.md](docs/evaluation.md): correctness, provenance,
+  coverage, staleness and canary gates. Token savings are not claimed.
 - Removed noisy file-level consumer snippets from non-test files that already
   expose a parsed caller.
 - Added `--format text|json|toon` to every CLI data command and a per-tool
@@ -27,12 +33,12 @@
 - File moves and renames are preserved through the change summary and context
   pack, including a moved file whose declarations did not change. Added a test
   for the rename path and corrected its changed-file reason.
-- Added the full history index: `prost history index [--fetch-prs]`,
-  `prost history status`, and `prost history search`. It indexes every commit
+- Added the full history index: `alain history index [--fetch-prs]`,
+  `alain history status`, and `alain history search`. It indexes every commit
   reachable from local branches, remotes, tags and PR refs down to every root,
   with changed files and ref labels. `--fetch-prs` uses GitHub CLI metadata and
   fetches only missing PR head objects. Commit/file/PR metadata is stored in
-  `.prost/history.bin`; stashes and notes are excluded, and semantic symbol
+  `.alain/history.bin`; stashes and notes are excluded, and semantic symbol
   diffs remain on demand through cdiff.
 - Added MCP `history_status` and `history_search` tools (read the history index;
   building it stays an explicit CLI action).
@@ -41,7 +47,7 @@
   deterministic local top-K merges. File-level parse and reference scans remain
   parallel. On the 1M-line corpus, cold indexing scales from ~7.9 s on one
   thread to ~1.23 s on ten.
-- Added `prost index --full [--fetch-prs]`: one command builds the current-tree
+- Added `alain index --full [--fetch-prs]`: one command builds the current-tree
   and history indexes and prints a combined `ProjectIndexSummary` with files,
   lines, symbols, refs, commits, PRs, refs, timings, throughput and disk usage.
   `--fetch-prs` implies `--full`; JSON and TOON output are supported.

@@ -1,19 +1,19 @@
 # Architecture
 
-Prost is three workspace crates plus four cdiff crates from crates.io. The
+Alain is three workspace crates plus four cdiff crates from crates.io. The
 boundaries are deliberate: the core has no I/O, the engine has no UI, the binary
 has no ranking logic.
 
 ```text
-crates/prost-core     model, protocol types, token estimation, pure helpers
-crates/prost-engine   git, index, parsing, ranking, coverage, cdiff bridge
-crates/prost-cli      CLI, human rendering, MCP stdio server
+crates/alain-core     model, protocol types, token estimation, pure helpers
+crates/alain-engine   git, index, parsing, ranking, coverage, cdiff bridge
+crates/alain          CLI, human rendering, MCP stdio server
 sd-core/sd-lang/sd-git/sd-engine  cdiff semantic crates from crates.io (MIT)
 ```
 
 ## Index
 
-`.prost/index.bin` is a bincode snapshot of `Index`:
+`.alain/index.bin` is a bincode snapshot of `Index`:
 
 - **files**: path, language, role (source/test/docs/config/migration/generated),
   parse state, size, line count, blake3 hash, imports, parser warnings, source
@@ -52,10 +52,10 @@ indexes in ~1.1 s on an M1 Pro.
 
 ### Incremental work is not in v0.1
 
-`prost index` rebuilds the snapshot. The next step is file-level updates with a
+`alain index` rebuilds the snapshot. The next step is file-level updates with a
 name-table delta: if symbol names did not change, only changed files'
 declarations and references need rescanning; if the name set changed, references
-are rescanned. The `.prost/` cache is always excluded via `.git/info/exclude`, so
+are rescanned. The `.alain/` cache is always excluded via `.git/info/exclude`, so
 the engine's own files never become a working-tree change.
 
 ## Git and revisions
@@ -64,13 +64,13 @@ the engine's own files never become a working-tree change.
 - `rev-list --reverse --since/--until HEAD` resolves a date window; the first
   selected commit's parent (or the empty tree for a root) and the last selected
   commit become the diff ends.
-- `refs/pull/N/head` / `refs/remotes/origin/pr/N` resolve local PR refs. Prost
+- `refs/pull/N/head` / `refs/remotes/origin/pr/N` resolve local PR refs. Alain
   never fetches.
 - Single commits diff against their first parent.
 - Branches and PRs diff against their merge base with `--base`, defaulting to
   `origin/HEAD`, `main`, `master` or `trunk`.
 
-`git diff` never runs in an Prost-authored snapshot. Diff parsing and semantic
+`git diff` never runs in an Alain-authored snapshot. Diff parsing and semantic
 change detection are delegated to cdiff; cdiff handles `WORKTREE`, `INDEX`,
 rename detection and the semantic matcher. The engine adds only compact
 summaries and the context-facing `ChangedSummary`.
@@ -162,7 +162,7 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
 
 ## Progress and streaming
 
-- `prost index` and `prost history index` send numbered steps, counts and live
+- `alain index` and `alain history index` send numbered steps, counts and live
   ETA to **stderr**; stdout remains the normal text/JSON/TOON output. Use
   `--no-progress` to suppress the step stream.
 - Tree workers report file parsing and reference scanning progress. The history
@@ -182,20 +182,38 @@ reproducible. The index itself is reproducible apart from `built_unix_ms`,
 
 ## Protocol surfaces
 
-- **CLI** (`prost ... --format text|json|toon`) and **MCP** (`prost mcp serve`)
+- **CLI** (`alain ... --format text|json|toon`) and **MCP** (`alain mcp serve`)
   share the same Rust structs and human renderers. MCP adds JSON-RPC framing and
   tool schemas, not a second engine. Text is the CLI default; JSON is the MCP
   default; TOON is an opt-in token-efficient encoding.
-- **History** is a separate, optional index: `.prost/history.bin` stores every
+- **History** is a separate, optional index: `.alain/history.bin` stores every
   commit reachable from branches/remotes/tags/PR refs plus PR metadata and
   changed files. The current-tree context path never requires it. See
   [history.md](history.md).
-- Protocol string: `prost.context/1`.
+- Protocol string: `alain.context/1`.
 - MCP protocol version: `2024-11-05`.
 - The MCP server caches the index in memory. `refresh` rebuilds it; `status`
   reports counts. There is no HTTP listener in v0.1.
 
 See [protocol.md](protocol.md) for the field contract and conformance checklist.
+
+## Memory evidence
+
+`why`, `owners` and the history index extend the current-tree engine with local
+repository memory:
+
+- `owners` parses CODEOWNERS (`.github/CODEOWNERS`, `CODEOWNERS`,
+  `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`) and runs `git log --no-merges` for
+  authorship. CODEOWNERS is declarative policy and can be stale; authors are
+  historical evidence, not a current team roster.
+- `why` runs `git log` for a resolved file or directory, adds author and message
+  evidence, and links inferred PR numbers from merge/squash subjects. If the
+  local history index exists, PR titles/URLs come from it; review comments and
+  issue bodies are not included.
+- Both responses carry coverage and notes. History is file/path-level, not
+  line-level blame. Neither makes a network call.
+- The memory paths do not replace the current-tree index: `why` resolves symbols
+  through the index, then uses git history for the resolved paths.
 
 ## Local boundary
 
@@ -209,9 +227,11 @@ See [protocol.md](protocol.md) for the field contract and conformance checklist.
 
 ## Known limits
 
-- cdiff's parser quality is reported as `degraded`; Prost does not hide it.
+- cdiff's parser quality is reported as `degraded`; Alain does not hide it.
 - Type resolution/LSP precision is not promised.
 - The default context path resolves history lazily through git. The explicit full-history index stores commit/file/PR metadata, not per-commit semantic graphs.
 - No daemon, watcher or HTTP protocol yet.
-- The macro/agent-level benchmark is not implemented; only micro benchmarks and a
-  reviewed canary pack are checked in.
+- `why` history is file/path-level; `owners` combines CODEOWNERS and git
+  authors; reviewers, issue trackers and ADRs are not included.
+- Token savings are not claimed. The evaluation focus is correctness and
+  evidence; see [evaluation.md](evaluation.md).

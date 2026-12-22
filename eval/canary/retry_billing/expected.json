@@ -154,7 +154,7 @@
     }
   ],
   "omitted": [],
-  "protocol": "prost.context/1",
+  "protocol": "alain.context/1",
   "stats": {
     "changed_files": 1,
     "changed_symbols": 1,

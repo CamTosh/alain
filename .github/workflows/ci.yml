@@ -31,10 +31,10 @@ jobs:
           toolchain: 1.87.0
       - uses: Swatinem/rust-cache@v2
       - name: Build release CLI
-        run: cargo build --release -p prost-cli
+        run: cargo build --release -p alain
       - name: Benchmark the repository
-        run: ./target/release/prost bench --repo . --iterations 10 --json > bench.json
+        run: ./target/release/alain bench --repo . --iterations 10 --json > bench.json
       - uses: actions/upload-artifact@v7
         with:
-          name: prost-bench-${{ github.sha }}
+          name: alain-bench-${{ github.sha }}
           path: bench.json

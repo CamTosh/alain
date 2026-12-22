@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Prost depends on the cdiff crates published on crates.io:
+Alain depends on the cdiff crates published on crates.io:
 
 - `sd-core` 0.3.2
 - `sd-lang` 0.3.2

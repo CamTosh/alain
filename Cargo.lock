@@ -12,6 +12,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "alain"
+version = "0.1.0"
+dependencies = [
+ "alain-core",
+ "alain-engine",
+ "anyhow",
+ "clap",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toon-format",
+]
+
+[[package]]
+name = "alain-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "alain-engine"
+version = "0.1.0"
+dependencies = [
+ "alain-core",
+ "anyhow",
+ "bincode",
+ "blake3",
+ "globset",
+ "rayon",
+ "sd-core",
+ "sd-engine",
+ "sd-git",
+ "sd-lang",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -357,48 +399,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "prost-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "prost-core",
- "prost-engine",
- "rayon",
- "serde",
- "serde_json",
- "tempfile",
- "toon-format",
-]
-
-[[package]]
-name = "prost-core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "prost-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bincode",
- "blake3",
- "globset",
- "prost-core",
- "rayon",
- "sd-core",
- "sd-engine",
- "sd-git",
- "sd-lang",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
 ]
 
 [[package]]

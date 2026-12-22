@@ -4,7 +4,7 @@ Two layers, because "faster" needs a denominator.
 
 ## Micro (implemented, v0.1)
 
-`prost bench` measures after a warm index is in memory:
+`alain bench` measures after a warm index is in memory:
 
 - cold index: parallel parse + reference scan from the working tree;
 - search: 30 timed lookups by default;
@@ -15,19 +15,19 @@ Two layers, because "faster" needs a denominator.
 Run on any repository:
 
 ```bash
-cargo build --release -p prost-cli
-./target/release/prost bench --repo . --iterations 30 --json
+cargo build --release -p alain
+./target/release/alain bench --repo . --iterations 30 --json
 ```
 
 Generate the deterministic ~1M-line corpus:
 
 ```bash
-python3 bench/generate_synthetic.py /tmp/prost-1m 1000
-./target/release/prost bench --repo /tmp/prost-1m --iterations 10 \
+python3 bench/generate_synthetic.py /tmp/alain-1m 1000
+./target/release/alain bench --repo /tmp/alain-1m --iterations 10 \
   --query computeScore_500_1 --task "update computeScore_500_1" --json
 
 # thread scaling
-./target/release/prost --threads 4 bench --repo /tmp/prost-1m --iterations 10 \
+./target/release/alain --threads 4 bench --repo /tmp/alain-1m --iterations 10 \
   --query computeScore_500_1 --task "update computeScore_500_1" --json
 ```
 
@@ -37,7 +37,7 @@ The product proof is an agent, not a microbenchmark. The macro harness will run
 the same 20 tasks against two harness configurations:
 
 1. baseline: `grep` + `read` + `git diff`;
-2. context: the same harness with `prost` MCP tools.
+2. context: the same harness with `alain` MCP tools.
 
 It will record tool calls, prompt/completion tokens, wall-clock, files read, task
 success, false negatives, noise, staleness and files-read-to-diff ratio. The

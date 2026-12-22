@@ -1,29 +1,29 @@
 # Security
 
-Prost is a local developer tool. It reads repository files, runs `git` as a
-subprocess and writes a cache under `.prost/`. It does not open a network
+Alain is a local developer tool. It reads repository files, runs `git` as a
+subprocess and writes a cache under `.alain/`. It does not open a network
 listener, authenticate, fetch, execute repository code or call an LLM.
 
 ## Reporting
 
 Report suspected vulnerabilities privately to the repository maintainer. Include
-the Prost version, repository setup, command/MCP call and a minimal reproducer.
+the Alain version, repository setup, command/MCP call and a minimal reproducer.
 Do not open a public issue until a fix or mitigation is available.
 
 ## Local boundary
 
 - **Network:** none from the engine by default. `--pr` resolves pre-existing
-  local refs and never fetches. The explicit `prost history index --fetch-prs`
+  local refs and never fetches. The explicit `alain history index --fetch-prs`
   command is the only network opt-in: it uses GitHub CLI (`gh`) for PR metadata
   and fetches only PR head objects that are not already local.
 - **Processes:** `git` is invoked with the repository path as a subprocess.
-  Prost itself does not run project code.
+  Alain itself does not run project code.
 - **Files:** symlinks are not followed; oversized and binary files are skipped
-  and reported. The cache is under `.prost/` and is ignored via
-  `.git/info/exclude` (and `.gitignore` after `prost init`).
+  and reported. The cache is under `.alain/` and is ignored via
+  `.git/info/exclude` (and `.gitignore` after `alain init`).
 - **MCP:** the current server uses stdio only. There is no HTTP endpoint to
   protect with authentication in v0.1.
-- **Secrets:** never put credentials in `.prost.toml`; Prost does not need any.
+- **Secrets:** never put credentials in `.alain.toml`; Alain does not need any.
 
 ## Threat model
 
