@@ -2,6 +2,13 @@
 
 ## v0.2.0 — 2026-12-23
 
+- `alain when` no longer decodes the whole history index. History format 3
+  stores a compact header and trailing directory (commit ids, path → commit
+  indexes, rename edges and PR offsets) with each commit and PR as an
+  individually addressable record. A warm path query reads the directory and
+  only the commit/PR records it needs; `--all`, `history search` and full
+  history loads still materialize every record. The format bump requires
+  `alain history index`.
 - Added `alain when <condition|field>` and the MCP `when` tool: an incremental
   semantic history cache (`.alain/semantics.json`) records bounded per-commit
   declaration, field and condition deltas from cdiff. Path queries index only

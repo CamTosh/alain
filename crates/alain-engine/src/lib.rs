@@ -229,9 +229,15 @@ impl Repo {
         build_all: bool,
         progress: Option<&dyn ProgressSink>,
     ) -> Result<WhenResponse> {
-        let history = history::load(&self.root)?;
+        let mut history = history::open_reader(&self.root)?;
         semantic::when(
-            &self.root, &history, query, path, limit, build_all, progress,
+            &self.root,
+            &mut history,
+            query,
+            path,
+            limit,
+            build_all,
+            progress,
         )
     }
 

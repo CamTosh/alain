@@ -8,9 +8,9 @@
 //! Semantic change detection remains on demand through cdiff; this index stores
 //! commit metadata, changed files, refs and pull requests.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +23,7 @@ use alain_core::{
 };
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::config::{HISTORY_FILE, INDEX_DIR};
 use crate::git;
@@ -31,6 +32,63 @@ use crate::progress::{ProgressEvent, ProgressSink};
 const LOG_FORMAT: &str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1d";
 const HISTORY_CHUNK_THRESHOLD: usize = 4_096;
 const HISTORY_CHUNK_SIZE: usize = 1_000;
+const HISTORY_FILE_MAGIC: [u8; 8] = *b"ALAINHST";
+const HISTORY_FILE_FRAMING: u32 = 1;
+/// Magic, framing version and the header byte length.
+const HISTORY_PREFIX_LEN: u64 = 8 + 4 + 8;
+/// Directory offset, directory length and the trailing magic.
+const HISTORY_FOOTER_LEN: u64 = 8 + 8 + 8;
+
+/// Small header kept at the front of `.alain/history.bin`. Commit bodies and
+/// file lists live in individually addressable records after it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryFileHeader {
+    history_version: u32,
+    root: String,
+    head: String,
+    built_unix_ms: u64,
+    build_ms: u64,
+    refs: Vec<HistoryRef>,
+    warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryCommitRecordRef {
+    oid: String,
+    offset: u64,
+    len: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryPullRequestRecordRef {
+    number: u64,
+    offset: u64,
+    len: u64,
+}
+
+/// A path and every commit index that touched it (as the new or old path).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryPathEntry {
+    path: String,
+    commits: Vec<u32>,
+}
+
+/// Rename history from a current path to the paths it was renamed from.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryRenameEntry {
+    path: String,
+    old_paths: Vec<String>,
+}
+
+/// The compact directory written at the end of the history file. Readers use
+/// it to find candidate commits and PRs without decoding unrelated records.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryFileDirectory {
+    commits: Vec<HistoryCommitRecordRef>,
+    path_index: Vec<HistoryPathEntry>,
+    rename_map: Vec<HistoryRenameEntry>,
+    prs: Vec<HistoryPullRequestRecordRef>,
+}
 
 fn unix_ms() -> u64 {
     SystemTime::now()
@@ -1061,15 +1119,40 @@ pub fn build_with_progress(
 }
 
 pub fn load(root: &Path) -> Result<HistoryIndex> {
+    let mut reader = match HistoryReader::open(root) {
+        Ok(reader) => reader,
+        Err(reader_error) => match load_legacy_bincode(root)? {
+            Some(index) => return Ok(index),
+            None => return Err(reader_error),
+        },
+    };
+    let header = reader.header.clone();
+    let commits = reader.load_all_commits()?;
+    let prs = reader.load_all_prs()?;
+    Ok(HistoryIndex {
+        version: header.history_version,
+        root: header.root,
+        head: header.head,
+        built_unix_ms: header.built_unix_ms,
+        build_ms: header.build_ms,
+        commits,
+        refs: header.refs,
+        prs,
+        warnings: header.warnings,
+    })
+}
+
+/// Load a `HistoryIndex` written directly with bincode by older code or a test.
+/// Only the current history version is accepted here; an actual older version
+/// still gets the rebuild instruction instead of being treated as current.
+fn load_legacy_bincode(root: &Path) -> Result<Option<HistoryIndex>> {
     let path = root.join(HISTORY_FILE);
-    let bytes = fs::read(&path).with_context(|| {
-        format!(
-            "no history index at {}; run `alain history index` first",
-            path.display()
-        )
-    })?;
-    let index: HistoryIndex = bincode::deserialize(&bytes)
-        .with_context(|| format!("failed to decode history index {}", path.display()))?;
+    let Ok(bytes) = fs::read(&path) else {
+        return Ok(None);
+    };
+    let Ok(index) = bincode::deserialize::<HistoryIndex>(&bytes) else {
+        return Ok(None);
+    };
     if index.version != alain_core::HISTORY_VERSION {
         bail!(
             "history format {} is not supported by this version (expected {}); run `alain history index`",
@@ -1077,7 +1160,52 @@ pub fn load(root: &Path) -> Result<HistoryIndex> {
             alain_core::HISTORY_VERSION
         );
     }
-    Ok(index)
+    Ok(Some(index))
+}
+
+pub(crate) fn open_reader(root: &Path) -> Result<HistoryReader> {
+    HistoryReader::open(root)
+}
+
+fn push_path_commit(path_index: &mut HashMap<String, Vec<u32>>, path: &str, commit: u32) {
+    let entry = path_index.entry(path.to_string()).or_default();
+    if entry.last().copied() != Some(commit) {
+        entry.push(commit);
+    }
+}
+
+fn build_history_path_index(
+    commits: &[HistoryCommit],
+) -> Result<(Vec<HistoryPathEntry>, Vec<HistoryRenameEntry>)> {
+    let mut path_index: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut rename_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (position, commit) in commits.iter().enumerate() {
+        let position = u32::try_from(position)
+            .context("history has more commits than the path index can address")?;
+        for file in &commit.files {
+            push_path_commit(&mut path_index, &file.path, position);
+            if let Some(old_path) = &file.old_path {
+                push_path_commit(&mut path_index, old_path, position);
+                let entry = rename_map.entry(file.path.clone()).or_default();
+                if !entry.contains(old_path) {
+                    entry.push(old_path.clone());
+                }
+            }
+        }
+    }
+    let mut path_index: Vec<HistoryPathEntry> = path_index
+        .into_iter()
+        .map(|(path, commits)| HistoryPathEntry { path, commits })
+        .collect();
+    path_index.sort_by(|left, right| left.path.cmp(&right.path));
+    let rename_map: Vec<HistoryRenameEntry> = rename_map
+        .into_iter()
+        .map(|(path, mut old_paths)| {
+            old_paths.sort();
+            HistoryRenameEntry { path, old_paths }
+        })
+        .collect();
+    Ok((path_index, rename_map))
 }
 
 pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
@@ -1085,17 +1213,402 @@ pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let final_path = root.join(HISTORY_FILE);
     let temp_path = dir.join("history.bin.tmp");
+    let (path_index, rename_map) = build_history_path_index(&index.commits)?;
     {
         let file = fs::File::create(&temp_path)
             .with_context(|| format!("failed to create {}", temp_path.display()))?;
         let mut writer = BufWriter::new(file);
-        bincode::serialize_into(&mut writer, index)
+        writer.write_all(&HISTORY_FILE_MAGIC)?;
+        writer.write_all(&HISTORY_FILE_FRAMING.to_le_bytes())?;
+        let header = HistoryFileHeader {
+            history_version: index.version,
+            root: index.root.clone(),
+            head: index.head.clone(),
+            built_unix_ms: index.built_unix_ms,
+            build_ms: index.build_ms,
+            refs: index.refs.clone(),
+            warnings: index.warnings.clone(),
+        };
+        let header_bytes = bincode::serialize(&header)
             .with_context(|| format!("failed to serialize history to {}", temp_path.display()))?;
+        writer.write_all(&(header_bytes.len() as u64).to_le_bytes())?;
+        writer.write_all(&header_bytes)?;
+        let mut position = HISTORY_PREFIX_LEN + header_bytes.len() as u64;
+        let mut commit_refs = Vec::with_capacity(index.commits.len());
+        for commit in &index.commits {
+            let bytes = bincode::serialize(commit).with_context(|| {
+                format!("failed to serialize history to {}", temp_path.display())
+            })?;
+            let len = bytes.len() as u64;
+            writer.write_all(&bytes)?;
+            commit_refs.push(HistoryCommitRecordRef {
+                oid: commit.oid.clone(),
+                offset: position,
+                len,
+            });
+            position += len;
+        }
+        let mut pr_refs = Vec::with_capacity(index.prs.len());
+        for pr in &index.prs {
+            let bytes = bincode::serialize(pr).with_context(|| {
+                format!("failed to serialize history to {}", temp_path.display())
+            })?;
+            let len = bytes.len() as u64;
+            writer.write_all(&bytes)?;
+            pr_refs.push(HistoryPullRequestRecordRef {
+                number: pr.number,
+                offset: position,
+                len,
+            });
+            position += len;
+        }
+        let directory = HistoryFileDirectory {
+            commits: commit_refs,
+            path_index,
+            rename_map,
+            prs: pr_refs,
+        };
+        let dir_bytes = bincode::serialize(&directory)
+            .with_context(|| format!("failed to serialize history to {}", temp_path.display()))?;
+        let dir_offset = position;
+        writer.write_all(&dir_bytes)?;
+        writer.write_all(&dir_offset.to_le_bytes())?;
+        writer.write_all(&(dir_bytes.len() as u64).to_le_bytes())?;
+        writer.write_all(&HISTORY_FILE_MAGIC)?;
         writer.flush()?;
     }
     fs::rename(&temp_path, &final_path)
         .with_context(|| format!("failed to move history index into {}", final_path.display()))?;
     Ok(())
+}
+
+/// Read-only directory-backed view over `.alain/history.bin`.
+///
+/// `when` uses this view directly: it decodes the compact header and directory,
+/// then seeks to only the commit and PR records its query needs. `load` still
+/// materializes the full `HistoryIndex` for callers that need every record.
+pub(crate) struct HistoryReader {
+    file: fs::File,
+    header: HistoryFileHeader,
+    directory: HistoryFileDirectory,
+    oid_index: HashMap<String, usize>,
+    pr_index: HashMap<u64, usize>,
+}
+
+impl HistoryReader {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        let path = root.join(HISTORY_FILE);
+        let mut file = fs::File::open(&path).with_context(|| {
+            format!(
+                "no history index at {}; run `alain history index` first",
+                path.display()
+            )
+        })?;
+        let file_len = file
+            .metadata()
+            .with_context(|| format!("failed to read history index {}", path.display()))?
+            .len();
+        let decode_error = |message: &str| {
+            anyhow::anyhow!(
+                "failed to decode history index {}: {message}",
+                path.display()
+            )
+        };
+        if file_len < HISTORY_PREFIX_LEN + HISTORY_FOOTER_LEN {
+            return Err(decode_error("file is too small; run `alain history index`"));
+        }
+        let mut prefix = [0u8; HISTORY_PREFIX_LEN as usize];
+        file.read_exact(&mut prefix)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        if &prefix[..8] != HISTORY_FILE_MAGIC.as_slice()
+            || u32::from_le_bytes(prefix[8..12].try_into().expect("framing version"))
+                != HISTORY_FILE_FRAMING
+        {
+            return Err(decode_error(
+                "unsupported file layout; run `alain history index`",
+            ));
+        }
+        let header_len = u64::from_le_bytes(prefix[12..20].try_into().expect("header length"));
+        if header_len > file_len - HISTORY_FOOTER_LEN {
+            return Err(decode_error(
+                "header length is out of range; run `alain history index`",
+            ));
+        }
+        let mut header_bytes = vec![
+            0u8;
+            usize::try_from(header_len)
+                .map_err(|_| decode_error("header is too large"))?
+        ];
+        file.read_exact(&mut header_bytes)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        let header: HistoryFileHeader = bincode::deserialize(&header_bytes)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        if header.history_version != alain_core::HISTORY_VERSION {
+            bail!(
+                "history format {} is not supported by this version (expected {}); run `alain history index`",
+                header.history_version,
+                alain_core::HISTORY_VERSION
+            );
+        }
+        let mut footer = [0u8; HISTORY_FOOTER_LEN as usize];
+        file.seek(SeekFrom::Start(file_len - HISTORY_FOOTER_LEN))
+            .with_context(|| format!("failed to seek in history index {}", path.display()))?;
+        file.read_exact(&mut footer)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        if &footer[16..] != HISTORY_FILE_MAGIC.as_slice() {
+            return Err(decode_error(
+                "missing directory footer; run `alain history index`",
+            ));
+        }
+        let dir_offset = u64::from_le_bytes(footer[0..8].try_into().expect("directory offset"));
+        let dir_len = u64::from_le_bytes(footer[8..16].try_into().expect("directory length"));
+        let dir_end = dir_offset
+            .checked_add(dir_len)
+            .ok_or_else(|| decode_error("directory length is out of range"))?;
+        if dir_offset < HISTORY_PREFIX_LEN + header_len || dir_end != file_len - HISTORY_FOOTER_LEN
+        {
+            return Err(decode_error(
+                "directory bounds are invalid; run `alain history index`",
+            ));
+        }
+        let mut dir_bytes = vec![
+            0u8;
+            usize::try_from(dir_len)
+                .map_err(|_| decode_error("directory is too large"))?
+        ];
+        file.seek(SeekFrom::Start(dir_offset))
+            .with_context(|| format!("failed to seek in history index {}", path.display()))?;
+        file.read_exact(&mut dir_bytes)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        let directory: HistoryFileDirectory = bincode::deserialize(&dir_bytes)
+            .with_context(|| format!("failed to decode history index {}", path.display()))?;
+        let directory_limit = file_len - HISTORY_FOOTER_LEN;
+        let check_record = |offset: u64, len: u64| -> Result<()> {
+            let end = offset
+                .checked_add(len)
+                .ok_or_else(|| decode_error("record length is out of range"))?;
+            if offset < HISTORY_PREFIX_LEN + header_len || end > directory_limit {
+                return Err(decode_error(
+                    "record bounds are invalid; run `alain history index`",
+                ));
+            }
+            Ok(())
+        };
+        for record in &directory.commits {
+            check_record(record.offset, record.len)?;
+        }
+        for record in &directory.prs {
+            check_record(record.offset, record.len)?;
+        }
+        let oid_index: HashMap<String, usize> = directory
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(position, record)| (record.oid.clone(), position))
+            .collect();
+        if oid_index.len() != directory.commits.len() {
+            return Err(decode_error(
+                "duplicate commit records; run `alain history index`",
+            ));
+        }
+        let pr_index: HashMap<u64, usize> = directory
+            .prs
+            .iter()
+            .enumerate()
+            .map(|(position, record)| (record.number, position))
+            .collect();
+        Ok(Self {
+            file,
+            header,
+            directory,
+            oid_index,
+            pr_index,
+        })
+    }
+
+    pub(crate) fn warnings(&self) -> &[String] {
+        &self.header.warnings
+    }
+
+    pub(crate) fn commit_count(&self) -> usize {
+        self.directory.commits.len()
+    }
+
+    pub(crate) fn index_of(&self, oid: &str) -> Option<usize> {
+        self.oid_index.get(oid).copied()
+    }
+
+    pub(crate) fn candidates_for_paths(&self, paths: &BTreeSet<String>) -> Vec<usize> {
+        let mut indices = Vec::new();
+        for path in paths {
+            if let Ok(position) = self
+                .directory
+                .path_index
+                .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            {
+                indices.extend(
+                    self.directory.path_index[position]
+                        .commits
+                        .iter()
+                        .map(|commit| *commit as usize),
+                );
+            }
+        }
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
+    pub(crate) fn path_aliases(&self, start: &str) -> BTreeSet<String> {
+        let mut aliases = BTreeSet::new();
+        let mut stack = vec![start.to_string()];
+        while let Some(path) = stack.pop() {
+            if !aliases.insert(path.clone()) {
+                continue;
+            }
+            if let Ok(position) = self
+                .directory
+                .rename_map
+                .binary_search_by(|entry| entry.path.as_str().cmp(&path))
+            {
+                for old_path in &self.directory.rename_map[position].old_paths {
+                    if !aliases.contains(old_path) {
+                        stack.push(old_path.clone());
+                    }
+                }
+            }
+        }
+        aliases
+    }
+
+    fn read_record(&mut self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .context("failed to seek in history index")?;
+        let mut bytes = vec![
+            0u8;
+            usize::try_from(len)
+                .context("history record is too large for this platform")?
+        ];
+        self.file
+            .read_exact(&mut bytes)
+            .context("failed to read history index record")?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn load_commits(
+        &mut self,
+        indices: &[usize],
+    ) -> Result<BTreeMap<usize, HistoryCommit>> {
+        let mut sorted = indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut commits = BTreeMap::new();
+        for index in sorted {
+            let record = self
+                .directory
+                .commits
+                .get(index)
+                .with_context(|| format!("history commit index {index} is out of range"))?;
+            let offset = record.offset;
+            let len = record.len;
+            let oid = record.oid.clone();
+            let bytes = self.read_record(offset, len)?;
+            let commit: HistoryCommit = bincode::deserialize(&bytes)
+                .with_context(|| format!("failed to decode history commit {oid}"))?;
+            if commit.oid != oid {
+                bail!("history commit record {index} does not match its directory entry");
+            }
+            commits.insert(index, commit);
+        }
+        Ok(commits)
+    }
+
+    pub(crate) fn load_all_commits(&mut self) -> Result<Vec<HistoryCommit>> {
+        let Some(first) = self.directory.commits.first() else {
+            return Ok(Vec::new());
+        };
+        let last = self
+            .directory
+            .commits
+            .last()
+            .expect("non-empty commit directory");
+        let start = first.offset;
+        let end = last
+            .offset
+            .checked_add(last.len)
+            .context("history commit section is out of range")?;
+        let bytes = self.read_record(start, end - start)?;
+        let mut commits = Vec::with_capacity(self.directory.commits.len());
+        for record in &self.directory.commits {
+            let record_start = usize::try_from(record.offset - start)
+                .context("history commit offset is too large")?;
+            let record_end = usize::try_from(record.offset + record.len - start)
+                .context("history commit end is too large")?;
+            let commit: HistoryCommit = bincode::deserialize(&bytes[record_start..record_end])
+                .with_context(|| format!("failed to decode history commit {}", record.oid))?;
+            if commit.oid != record.oid {
+                bail!("history commit record does not match its directory entry");
+            }
+            commits.push(commit);
+        }
+        Ok(commits)
+    }
+
+    pub(crate) fn load_prs(
+        &mut self,
+        numbers: &BTreeSet<u64>,
+    ) -> Result<BTreeMap<u64, HistoryPullRequest>> {
+        let mut prs = BTreeMap::new();
+        for number in numbers {
+            let Some(index) = self.pr_index.get(number).copied() else {
+                continue;
+            };
+            let record = &self.directory.prs[index];
+            let offset = record.offset;
+            let len = record.len;
+            let record_number = record.number;
+            let bytes = self.read_record(offset, len)?;
+            let pr: HistoryPullRequest = bincode::deserialize(&bytes)
+                .with_context(|| format!("failed to decode pull request {record_number}"))?;
+            if pr.number != record_number {
+                bail!("pull request record {number} does not match its directory entry");
+            }
+            prs.insert(record_number, pr);
+        }
+        Ok(prs)
+    }
+
+    pub(crate) fn load_all_prs(&mut self) -> Result<Vec<HistoryPullRequest>> {
+        let Some(first) = self.directory.prs.first() else {
+            return Ok(Vec::new());
+        };
+        let last = self
+            .directory
+            .prs
+            .last()
+            .expect("non-empty pull-request directory");
+        let start = first.offset;
+        let end = last
+            .offset
+            .checked_add(last.len)
+            .context("history pull-request section is out of range")?;
+        let bytes = self.read_record(start, end - start)?;
+        let mut prs = Vec::with_capacity(self.directory.prs.len());
+        for record in &self.directory.prs {
+            let record_start = usize::try_from(record.offset - start)
+                .context("history pull-request offset is too large")?;
+            let record_end = usize::try_from(record.offset + record.len - start)
+                .context("history pull-request end is too large")?;
+            let pr: HistoryPullRequest = bincode::deserialize(&bytes[record_start..record_end])
+                .with_context(|| format!("failed to decode pull request {}", record.number))?;
+            if pr.number != record.number {
+                bail!("pull request record does not match its directory entry");
+            }
+            prs.push(pr);
+        }
+        Ok(prs)
+    }
 }
 
 fn score_text(text_lower: &str, query_lower: &str, terms: &[String]) -> u32 {
@@ -1313,6 +1826,7 @@ pub fn search(index: &HistoryIndex, query: &str, limit: usize) -> HistorySearchR
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::{Seek, SeekFrom, Write};
     use tempfile::TempDir;
 
     fn git(repo: &Path, args: &[&str]) -> String {
@@ -1426,5 +1940,86 @@ mod tests {
                 .unwrap();
         let actual: Vec<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
         assert_eq!(actual, oids);
+    }
+
+    fn test_commit(oid: String, subject: &str, path: &str) -> HistoryCommit {
+        HistoryCommit {
+            short: short_oid(&oid),
+            oid,
+            parents: Vec::new(),
+            author_name: "Directory Test".to_string(),
+            author_email: "directory@example.test".to_string(),
+            authored_at: "2026-01-01T00:00:00Z".to_string(),
+            committed_at: "2026-01-01T00:00:00Z".to_string(),
+            subject: subject.to_string(),
+            body: String::new(),
+            files: vec![HistoryFileChange {
+                status: "M".to_string(),
+                path: path.to_string(),
+                old_path: None,
+            }],
+            refs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn reader_loads_only_requested_records() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let first = "a".repeat(40);
+        let second = "b".repeat(40);
+        let index = HistoryIndex {
+            version: alain_core::HISTORY_VERSION,
+            root: root.to_string_lossy().to_string(),
+            head: second.clone(),
+            built_unix_ms: 1,
+            build_ms: 1,
+            commits: vec![
+                test_commit(first.clone(), "base", "src/a.ts"),
+                test_commit(second.clone(), "unrelated", "src/b.ts"),
+            ],
+            refs: Vec::new(),
+            prs: vec![
+                HistoryPullRequest::from_local_ref(7, first.clone()),
+                HistoryPullRequest::from_local_ref(8, second.clone()),
+            ],
+            warnings: vec!["repository is shallow".to_string()],
+        };
+        save(root, &index).unwrap();
+        let mut reader = HistoryReader::open(root).unwrap();
+        assert_eq!(reader.commit_count(), 2);
+        assert_eq!(reader.index_of(&first), Some(0));
+        assert_eq!(reader.index_of(&second), Some(1));
+        assert!(reader.warnings()[0].contains("shallow"));
+        let paths = BTreeSet::from(["src/a.ts".to_string()]);
+        assert_eq!(reader.candidates_for_paths(&paths), vec![0]);
+        let prs = reader.load_prs(&BTreeSet::from([7])).unwrap();
+        assert_eq!(prs.len(), 1);
+        assert_eq!(prs[&7].head_oid.as_deref(), Some(first.as_str()));
+
+        let unrelated_commit = reader.directory.commits[1].clone();
+        let unrelated_pr = reader.directory.prs[1].clone();
+        drop(reader);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(HISTORY_FILE))
+            .unwrap();
+        file.seek(SeekFrom::Start(unrelated_commit.offset)).unwrap();
+        file.write_all(&vec![0xff; unrelated_commit.len as usize])
+            .unwrap();
+        file.seek(SeekFrom::Start(unrelated_pr.offset)).unwrap();
+        file.write_all(&vec![0xff; unrelated_pr.len as usize])
+            .unwrap();
+        file.flush().unwrap();
+
+        let mut reader = HistoryReader::open(root).unwrap();
+        let commits = reader.load_commits(&[0]).unwrap();
+        assert_eq!(commits[&0].subject, "base");
+        let prs = reader.load_prs(&BTreeSet::from([7])).unwrap();
+        assert_eq!(prs[&7].number, 7);
+        assert!(
+            load(root).is_err(),
+            "a full load should still decode the corrupted unrelated record"
+        );
     }
 }

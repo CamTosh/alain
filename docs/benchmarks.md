@@ -164,13 +164,18 @@ Numbers below are anonymized aggregates; no project or file names are included.
   file occurrences in languages without condition extraction; the resulting
   `.alain/semantics.json` was 7.1 MB; 5 condition events and 2 introductions
   matched;
-- warm query for the same path: 5.58 s process wall, 0 commits processed;
-- cached no-path query: 4.25 s process wall, 893 of 157,610 history commits
-  searched and the partial scope stated in coverage.
+- warm query for the same path before history format 3: 5.58 s process wall,
+  0 commits processed;
+- cached no-path query before history format 3: 4.25 s process wall, 893 of
+  157,610 history commits searched and the partial scope stated in coverage.
 
-The warm cost is dominated by decoding the 348 MB history index; semantic
-history is incremental and does not reparse commits already in the cache. Merge
-commits are skipped semantically so a change from a merged branch is attributed
-to the branch commit once. Cross-file move expansion has a path/round cap and
-reports when it stops. These numbers are indexing and query cost only, not a
-token-savings claim.
+Before format 3, the warm cost was dominated by decoding the 348 MB history
+index. Format 3 keeps a compact directory (commit ids, path → commit indexes,
+rename edges and PR offsets) and individually addressable commit and PR records,
+so the warm path reads the directory and only the records its query touches. It
+never decodes unrelated commit records; full history searches and `--all` still
+load every record. Semantic history is incremental and does not reparse commits
+already in the cache. Merge commits are skipped semantically so a change from a
+merged branch is attributed to the branch commit once. Cross-file move expansion
+has a path/round cap and reports when it stops. These numbers are indexing and
+query cost only, not a token-savings claim.

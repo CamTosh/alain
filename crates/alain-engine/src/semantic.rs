@@ -17,15 +17,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use alain_core::{
     ChangedConditionSummary, ChangedHunk, ChangedLineRange, ChangedSymbolSummary, ConditionRange,
-    EvidenceStrength, EvidenceSummary, HistoryCommit, HistoryIndex, HistoryPullRequest,
-    RevisionSpec, SemanticCommitDelta, SemanticHistoryIndex, WhenCommit, WhenCoverage, WhenEvent,
-    WhenResponse, WhyPullRequest,
+    EvidenceStrength, EvidenceSummary, HistoryCommit, HistoryPullRequest, RevisionSpec,
+    SemanticCommitDelta, SemanticHistoryIndex, WhenCommit, WhenCoverage, WhenEvent, WhenResponse,
+    WhyPullRequest,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use rayon::prelude::*;
 
 use crate::config::{INDEX_DIR, SEMANTIC_FILE};
 use crate::context;
+use crate::history::HistoryReader;
 use crate::memory;
 use crate::progress::{ProgressEvent, ProgressSink};
 
@@ -131,49 +132,6 @@ fn resolve_history_path(root: &Path, input: &str) -> Result<String> {
         bail!("path is empty");
     }
     Ok(cleaned)
-}
-
-fn build_rename_map(history: &HistoryIndex) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
-    for commit in &history.commits {
-        for file in &commit.files {
-            if let Some(old) = &file.old_path {
-                let entry = map.entry(file.path.clone()).or_default();
-                if !entry.contains(old) {
-                    entry.push(old.clone());
-                }
-            }
-        }
-    }
-    map
-}
-
-fn path_aliases(start: &str, rename_map: &HashMap<String, Vec<String>>) -> BTreeSet<String> {
-    let mut aliases = BTreeSet::new();
-    let mut stack = vec![start.to_string()];
-    while let Some(path) = stack.pop() {
-        if !aliases.insert(path.clone()) {
-            continue;
-        }
-        if let Some(parents) = rename_map.get(&path) {
-            for parent in parents {
-                if !aliases.contains(parent) {
-                    stack.push(parent.clone());
-                }
-            }
-        }
-    }
-    aliases
-}
-
-fn touches_any(commit: &HistoryCommit, paths: &BTreeSet<String>) -> bool {
-    commit.files.iter().any(|file| {
-        paths.contains(&file.path)
-            || file
-                .old_path
-                .as_ref()
-                .is_some_and(|old| paths.contains(old))
-    })
 }
 
 fn collect_move_paths(delta: &SemanticCommitDelta, paths: &mut BTreeSet<String>) {
@@ -749,7 +707,7 @@ fn symbol_event(
 
 fn event_order_key<'a>(
     event: &'a WhenEvent,
-    order: &HashMap<String, usize>,
+    history: &HistoryReader,
 ) -> (
     usize,
     &'a str,
@@ -763,7 +721,7 @@ fn event_order_key<'a>(
     &'a str,
 ) {
     (
-        order.get(&event.commit.oid).copied().unwrap_or(usize::MAX),
+        history.index_of(&event.commit.oid).unwrap_or(usize::MAX),
         event.entity.as_str(),
         event.old_path.as_deref().unwrap_or(""),
         event.new_path.as_deref().unwrap_or(""),
@@ -776,12 +734,29 @@ fn event_order_key<'a>(
     )
 }
 
+fn ensure_commits_loaded(
+    history: &mut HistoryReader,
+    loaded: &mut BTreeMap<usize, HistoryCommit>,
+    indices: &[usize],
+) -> Result<()> {
+    let missing: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|index| !loaded.contains_key(index))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    loaded.extend(history.load_commits(&missing)?);
+    Ok(())
+}
+
 /// Answer "when did this condition or declaration/field change?" from the local
 /// history index and the incremental semantic store.
 #[allow(clippy::too_many_arguments)]
 pub fn when(
     root: &Path,
-    history: &HistoryIndex,
+    history: &mut HistoryReader,
     query: &str,
     path: Option<&str>,
     limit: usize,
@@ -800,16 +775,9 @@ pub fn when(
         .map(|path| resolve_history_path(root, path))
         .transpose()?;
     let shallow_history = history
-        .warnings
+        .warnings()
         .iter()
         .any(|warning| warning.to_ascii_lowercase().contains("shallow"));
-    let rename_map = build_rename_map(history);
-    let history_order: HashMap<String, usize> = history
-        .commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| (commit.oid.clone(), index))
-        .collect();
 
     let mut notes: Vec<String> = Vec::new();
     let mut semantic_index_found = false;
@@ -837,27 +805,25 @@ pub fn when(
 
     let mut considered_paths: BTreeSet<String> = BTreeSet::new();
     if let Some(query_path) = &query_path {
-        considered_paths = path_aliases(query_path, &rename_map);
+        considered_paths = history.path_aliases(query_path);
     }
-    let mut considered_oids: BTreeSet<String> = BTreeSet::new();
+    let mut considered_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut loaded_commits: BTreeMap<usize, HistoryCommit> = BTreeMap::new();
     let mut processed_this_call = 0usize;
     let mut move_rounds = 0usize;
     let mut path_expansion_truncated = false;
 
     if query_path.is_some() {
         loop {
-            let candidates: Vec<&HistoryCommit> = history
-                .commits
-                .iter()
-                .filter(|commit| touches_any(commit, &considered_paths))
-                .collect();
-            for commit in &candidates {
-                considered_oids.insert(commit.oid.clone());
+            let candidates = history.candidates_for_paths(&considered_paths);
+            for &index in &candidates {
+                considered_indices.insert(index);
             }
+            ensure_commits_loaded(history, &mut loaded_commits, &candidates)?;
             let missing: Vec<&HistoryCommit> = candidates
                 .iter()
+                .filter_map(|index| loaded_commits.get(index))
                 .filter(|commit| !store.commits.contains_key(&commit.oid))
-                .copied()
                 .collect();
             if !missing.is_empty() {
                 let deltas = process_commits(root, &missing, progress);
@@ -873,9 +839,11 @@ pub fn when(
                 break;
             }
             let mut new_paths: BTreeSet<String> = BTreeSet::new();
-            for commit in &candidates {
-                if let Some(delta) = store.commits.get(&commit.oid) {
-                    collect_move_paths(delta, &mut new_paths);
+            for &index in &candidates {
+                if let Some(commit) = loaded_commits.get(&index) {
+                    if let Some(delta) = store.commits.get(&commit.oid) {
+                        collect_move_paths(delta, &mut new_paths);
+                    }
                 }
             }
             new_paths.retain(|path| !considered_paths.contains(path));
@@ -888,21 +856,20 @@ pub fn when(
                     path_expansion_truncated = true;
                     break;
                 }
-                considered_paths.extend(path_aliases(&path, &rename_map));
+                considered_paths.extend(history.path_aliases(&path));
             }
             if path_expansion_truncated {
                 break;
             }
         }
     } else if build_all {
-        let candidates: Vec<&HistoryCommit> = history.commits.iter().collect();
-        for commit in &candidates {
-            considered_oids.insert(commit.oid.clone());
+        for (index, commit) in history.load_all_commits()?.into_iter().enumerate() {
+            considered_indices.insert(index);
+            loaded_commits.insert(index, commit);
         }
-        let missing: Vec<&HistoryCommit> = candidates
-            .iter()
+        let missing: Vec<&HistoryCommit> = loaded_commits
+            .values()
             .filter(|commit| !store.commits.contains_key(&commit.oid))
-            .copied()
             .collect();
         if !missing.is_empty() {
             let deltas = process_commits(root, &missing, progress);
@@ -912,25 +879,26 @@ pub fn when(
             }
         }
     } else {
+        let mut ignored = 0usize;
         for oid in store.commits.keys() {
-            if history_order.contains_key(oid) {
-                considered_oids.insert(oid.clone());
+            match history.index_of(oid) {
+                Some(index) => {
+                    considered_indices.insert(index);
+                }
+                None => ignored += 1,
             }
         }
-        let ignored = store
-            .commits
-            .keys()
-            .filter(|oid| !history_order.contains_key(*oid))
-            .count();
         if ignored > 0 {
             notes.push(format!(
                 "{ignored} cached semantic commit(s) are not in the current history index and were ignored."
             ));
         }
+        let indices: Vec<usize> = considered_indices.iter().copied().collect();
+        ensure_commits_loaded(history, &mut loaded_commits, &indices)?;
     }
 
     if let Some(query_path) = &query_path {
-        if considered_oids.is_empty() {
+        if considered_indices.is_empty() {
             notes.push(format!(
                 "No commit in the history index touches `{query_path}` or its rename aliases."
             ));
@@ -966,23 +934,20 @@ pub fn when(
         }
     }
 
-    let mut considered_commits: Vec<&HistoryCommit> = considered_oids
+    let considered_commits: Vec<&HistoryCommit> = considered_indices
         .iter()
-        .filter_map(|oid| {
-            history_order
-                .get(oid)
-                .and_then(|index| history.commits.get(*index))
-        })
+        .filter_map(|index| loaded_commits.get(index))
         .collect();
-    considered_commits.sort_by_key(|commit| {
-        history_order
-            .get(&commit.oid)
-            .copied()
-            .unwrap_or(usize::MAX)
-    });
 
-    let prs: BTreeMap<u64, &HistoryPullRequest> =
-        history.prs.iter().map(|pr| (pr.number, pr)).collect();
+    let needed_prs: BTreeSet<u64> = considered_commits
+        .iter()
+        .filter_map(|commit| crate::history::pr_number_from_subject(&commit.subject))
+        .collect();
+    let loaded_prs = history.load_prs(&needed_prs)?;
+    let prs: BTreeMap<u64, &HistoryPullRequest> = loaded_prs
+        .iter()
+        .map(|(number, pr)| (*number, pr))
+        .collect();
     let pr_paths = query_path.as_ref().map(|_| &considered_paths);
     let mut commit_views: HashMap<String, WhenCommit> = HashMap::new();
     let mut pr_cache: HashMap<String, Option<WhyPullRequest>> = HashMap::new();
@@ -1175,10 +1140,10 @@ pub fn when(
     }
 
     events.sort_by(|left, right| {
-        event_order_key(left, &history_order).cmp(&event_order_key(right, &history_order))
+        event_order_key(left, history).cmp(&event_order_key(right, history))
     });
     introductions.sort_by(|left, right| {
-        event_order_key(left, &history_order).cmp(&event_order_key(right, &history_order))
+        event_order_key(left, history).cmp(&event_order_key(right, history))
     });
     if shallow_history {
         for event in events.iter_mut().chain(introductions.iter_mut()) {
@@ -1253,11 +1218,11 @@ pub fn when(
             "Semantic history follows renames and cross-file move events within the path/round cap; unchanged conditions and fields have no event.".to_string(),
         );
     } else if !build_all {
-        let indexed = considered_oids.len();
-        if indexed < history.commits.len() {
+        let indexed = considered_indices.len();
+        if indexed < history.commit_count() {
             notes.push(format!(
                 "No --path was given; only {indexed} of {} history commit(s) were already in the semantic history cache. Use --path to index one file or --all to index the rest.",
-                history.commits.len()
+                history.commit_count()
             ));
         }
     }
@@ -1348,9 +1313,9 @@ pub fn when(
         semantic_index_found,
         semantic_index_rebuilt,
         semantic_index_saved,
-        commits_in_history: history.commits.len(),
+        commits_in_history: history.commit_count(),
         commits_semantically_indexed: store.commits.len(),
-        commits_considered: considered_oids.len(),
+        commits_considered: considered_indices.len(),
         commits_processed: processed_this_call,
         commits_unavailable,
         merge_commits_skipped,

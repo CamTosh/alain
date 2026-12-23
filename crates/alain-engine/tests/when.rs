@@ -256,6 +256,23 @@ fn a_moved_condition_keeps_its_history_and_is_inferred() {
 }
 
 #[test]
+fn path_query_follows_file_renames_through_the_history_directory() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(root, "src/old.ts", CONDITION_OLD);
+    commit(root, "base condition");
+    git(root, &["mv", "src/old.ts", "src/new.ts"]);
+    commit(root, "rename retry file");
+    let repo = history_repo(root);
+
+    let response = repo.when("a > 1", Some("src/new.ts"), 100, false).unwrap();
+    assert_eq!(response.introductions.len(), 1, "{response:#?}");
+    assert_eq!(response.introductions[0].commit.subject, "base condition");
+    assert!(response.paths.iter().any(|path| path == "src/old.ts"));
+    assert!(response.paths.iter().any(|path| path == "src/new.ts"));
+}
+
+#[test]
 fn merge_commits_are_not_semantically_counted_twice() {
     let temp = init_repo();
     let root = temp.path();

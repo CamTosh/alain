@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::EvidenceStrength;
 
 /// Bump when the serialized history layout changes.
-pub const HISTORY_VERSION: u32 = 2;
+pub const HISTORY_VERSION: u32 = 3;
 
 /// One file changed by a commit, as reported by git name-status.
 #[derive(Clone, Debug, Serialize, Deserialize)]
