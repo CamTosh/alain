@@ -170,12 +170,29 @@ Numbers below are anonymized aggregates; no project or file names are included.
   157,610 history commits searched and the partial scope stated in coverage.
 
 Before format 3, the warm cost was dominated by decoding the 348 MB history
-index. Format 3 keeps a compact directory (commit ids, path → commit indexes,
-rename edges and PR offsets) and individually addressable commit and PR records,
-so the warm path reads the directory and only the records its query touches. It
-never decodes unrelated commit records; full history searches and `--all` still
-load every record. Semantic history is incremental and does not reparse commits
-already in the cache. Merge commits are skipped semantically so a change from a
-merged branch is attributed to the branch commit once. Cross-file move expansion
-has a path/round cap and reports when it stops. These numbers are indexing and
-query cost only, not a token-savings claim.
+index. Format 3 keeps a compact header, separate commit metadata and file-change
+records, addressable path records with rename edges, and a trailing directory.
+A warm path query reads only the directory, selected path records and candidate
+metadata/PR records; full history searches and `--all` still load every record.
+Semantic history is incremental and does not reparse commits already in the
+cache. Merge commits are skipped semantically so a change from a merged branch
+is attributed to the branch commit once. Cross-file move expansion has a
+path/round cap and reports when it stops. These numbers are indexing and query
+cost only, not a token-savings claim.
+
+### Lazy history reads
+
+Measured on the same 10-core M1 Pro and the same 157,610-commit reference clone
+on 2026-12-23. The clone had no working-tree checkout; the semantic cache was
+warm with 1,227 cached commits for one path. Values are medians of three
+process-wall runs.
+
+| History binary | File size | Directory | Warm `when` | Full `history status` |
+|---|---:|---:|---:|---:|
+| v0.2.0 (format 2) | 364 MB | — | 0.757 s | 1.75 s |
+| format 3, final | 402 MB | 9.9 MB | 0.054 s | 1.88 s |
+
+The warm query output was identical between the runs. Full `history status`
+still materializes every record, so its time is expected to remain roughly flat.
+The earlier 5.58 s warm figure was recorded on the release high-churn path; it is
+not a direct same-run comparison to this remeasurement.

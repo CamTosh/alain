@@ -114,9 +114,10 @@ are never merged, so relevance can evolve without changing protocol reliability.
 `alain when` extends the optional history index with a local incremental cache
 at `.alain/semantics.json`. It stores bounded per-commit deltas (changed
 declarations, fields and conditions) produced by cdiff, keyed by commit id. The
-history index keeps a compact path/rename directory and addressable commit and PR
-records, so a path query reads only the candidate records it needs instead of
-decoding the whole index. A path query computes only missing commits touching
+history index keeps a compact directory, addressable path records and separate
+commit metadata/file-change records, so a path query reads only the candidate
+metadata, path and PR records it needs instead of decoding the whole index. A
+path query computes only missing commits touching
 that file, its rename aliases and a bounded set of cross-file move sources.
 Condition identity follows cdiff control ids; field/declaration identity follows
 path and qualified name. The

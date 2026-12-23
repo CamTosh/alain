@@ -707,7 +707,7 @@ fn symbol_event(
 
 fn event_order_key<'a>(
     event: &'a WhenEvent,
-    history: &HistoryReader,
+    order: &HashMap<String, usize>,
 ) -> (
     usize,
     &'a str,
@@ -721,7 +721,7 @@ fn event_order_key<'a>(
     &'a str,
 ) {
     (
-        history.index_of(&event.commit.oid).unwrap_or(usize::MAX),
+        order.get(&event.commit.oid).copied().unwrap_or(usize::MAX),
         event.entity.as_str(),
         event.old_path.as_deref().unwrap_or(""),
         event.new_path.as_deref().unwrap_or(""),
@@ -805,7 +805,7 @@ pub fn when(
 
     let mut considered_paths: BTreeSet<String> = BTreeSet::new();
     if let Some(query_path) = &query_path {
-        considered_paths = history.path_aliases(query_path);
+        considered_paths = history.path_aliases(query_path)?;
     }
     let mut considered_indices: BTreeSet<usize> = BTreeSet::new();
     let mut loaded_commits: BTreeMap<usize, HistoryCommit> = BTreeMap::new();
@@ -815,7 +815,7 @@ pub fn when(
 
     if query_path.is_some() {
         loop {
-            let candidates = history.candidates_for_paths(&considered_paths);
+            let candidates = history.candidates_for_paths(&considered_paths)?;
             for &index in &candidates {
                 considered_indices.insert(index);
             }
@@ -856,17 +856,18 @@ pub fn when(
                     path_expansion_truncated = true;
                     break;
                 }
-                considered_paths.extend(history.path_aliases(&path));
+                considered_paths.extend(history.path_aliases(&path)?);
             }
             if path_expansion_truncated {
                 break;
             }
         }
     } else if build_all {
-        for (index, commit) in history.load_all_commits()?.into_iter().enumerate() {
+        for index in 0..history.commit_count() {
             considered_indices.insert(index);
-            loaded_commits.insert(index, commit);
         }
+        let indices: Vec<usize> = considered_indices.iter().copied().collect();
+        ensure_commits_loaded(history, &mut loaded_commits, &indices)?;
         let missing: Vec<&HistoryCommit> = loaded_commits
             .values()
             .filter(|commit| !store.commits.contains_key(&commit.oid))
@@ -881,7 +882,7 @@ pub fn when(
     } else {
         let mut ignored = 0usize;
         for oid in store.commits.keys() {
-            match history.index_of(oid) {
+            match history.index_of(oid)? {
                 Some(index) => {
                     considered_indices.insert(index);
                 }
@@ -1139,11 +1140,19 @@ pub fn when(
         }
     }
 
+    let history_order: HashMap<String, usize> = considered_indices
+        .iter()
+        .filter_map(|index| {
+            loaded_commits
+                .get(index)
+                .map(|commit| (commit.oid.clone(), *index))
+        })
+        .collect();
     events.sort_by(|left, right| {
-        event_order_key(left, history).cmp(&event_order_key(right, history))
+        event_order_key(left, &history_order).cmp(&event_order_key(right, &history_order))
     });
     introductions.sort_by(|left, right| {
-        event_order_key(left, history).cmp(&event_order_key(right, history))
+        event_order_key(left, &history_order).cmp(&event_order_key(right, &history_order))
     });
     if shallow_history {
         for event in events.iter_mut().chain(introductions.iter_mut()) {

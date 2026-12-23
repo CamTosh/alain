@@ -111,12 +111,15 @@ PR source counts are exposed as `github_pull_requests`,
 inferred PRs are never mistaken for GitHub-confirmed metadata.
 
 The history format is version 3 as of this protocol revision. `.alain/history.bin`
-keeps a small header, individually addressable commit and PR records, and a
-trailing directory containing every commit id, a path → commit-index map, rename
-edges and PR offsets. A `.alain/history.bin` written by an older version is
-rejected with a rebuild instruction; run `alain history index` again. PR bodies
-and comments are GitHub records, not independent verification of the reasons and
-views they contain.
+keeps a small header, separate commit-metadata and file-change records,
+addressable path records (commit indexes plus rename edges), and a trailing
+directory containing commit-metadata locations, path and PR offsets and the full
+commit directory. A path query reads the directory, selected path records and
+candidate metadata records without decoding unrelated commits or file-change
+lists. A `.alain/history.bin` written by an older version is rejected with a
+rebuild instruction; run `alain history index` again. PR bodies and comments are
+GitHub records, not independent verification of the reasons and views they
+contain.
 
 ## Large histories
 
@@ -149,8 +152,9 @@ path-scoped query on a large history does not parse the whole repository.
 - `--path FILE` follows that file's history, its rename aliases and a bounded set
   of cross-file move sources. Missing commits are semantically diffed and saved
   incrementally; a warm query processes no commits. The path query reads the
-  history directory to find candidate commits and then only those commit and PR
-  records; it does not decode unrelated commits in `.alain/history.bin`.
+  history directory to find candidate commits and then only those path, commit
+  metadata and PR records; it does not decode unrelated commits or their
+  file-change lists in `.alain/history.bin`.
 - Without `--path`, the query searches only commits already in the cache.
   `--all` explicitly indexes every commit in the history index and can be slow.
   Full `--all` indexing has not been benchmarked end to end; the published

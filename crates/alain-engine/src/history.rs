@@ -33,7 +33,7 @@ const LOG_FORMAT: &str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x
 const HISTORY_CHUNK_THRESHOLD: usize = 4_096;
 const HISTORY_CHUNK_SIZE: usize = 1_000;
 const HISTORY_FILE_MAGIC: [u8; 8] = *b"ALAINHST";
-const HISTORY_FILE_FRAMING: u32 = 1;
+const HISTORY_FILE_FRAMING: u32 = 2;
 /// Magic, framing version and the header byte length.
 const HISTORY_PREFIX_LEN: u64 = 8 + 4 + 8;
 /// Directory offset, directory length and the trailing magic.
@@ -52,11 +52,69 @@ struct HistoryFileHeader {
     warnings: Vec<String>,
 }
 
+/// Commit fields needed to answer `when`. File changes are stored separately
+/// and are not read for a path query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryCommitMetadata {
+    oid: String,
+    short: String,
+    parents: Vec<String>,
+    author_name: String,
+    author_email: String,
+    authored_at: String,
+    committed_at: String,
+    subject: String,
+    body: String,
+    refs: Vec<String>,
+}
+
+/// Borrowed metadata serializer with the same field order as
+/// `HistoryCommitMetadata`, so saving does not clone commit metadata.
+#[derive(Serialize)]
+struct HistoryCommitMetadataRef<'a> {
+    oid: &'a str,
+    short: &'a str,
+    parents: &'a [String],
+    author_name: &'a str,
+    author_email: &'a str,
+    authored_at: &'a str,
+    committed_at: &'a str,
+    subject: &'a str,
+    body: &'a str,
+    refs: &'a [String],
+}
+
+impl HistoryCommitMetadata {
+    fn with_files(self, files: Vec<HistoryFileChange>) -> HistoryCommit {
+        HistoryCommit {
+            oid: self.oid,
+            short: self.short,
+            parents: self.parents,
+            author_name: self.author_name,
+            author_email: self.author_email,
+            authored_at: self.authored_at,
+            committed_at: self.committed_at,
+            subject: self.subject,
+            body: self.body,
+            files,
+            refs: self.refs,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryCommitLocation {
+    offset: u64,
+    len: u64,
+}
+
+/// Full commit-directory entry used by whole-history loads. Path queries use
+/// `commit_locations` instead and never decode this list.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct HistoryCommitRecordRef {
     oid: String,
-    offset: u64,
-    len: u64,
+    files_offset: u64,
+    files_len: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,28 +124,31 @@ struct HistoryPullRequestRecordRef {
     len: u64,
 }
 
-/// A path and every commit index that touched it (as the new or old path).
+/// An addressable path record: every commit index that touched the path (as
+/// the new or old path) plus the paths it was renamed from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct HistoryPathEntry {
-    path: String,
+struct HistoryPathRecord {
     commits: Vec<u32>,
+    old_paths: Vec<String>,
 }
 
-/// Rename history from a current path to the paths it was renamed from.
+/// Sorted path lookup entry pointing at one addressable path record.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct HistoryRenameEntry {
+struct HistoryPathDirectoryEntry {
     path: String,
-    old_paths: Vec<String>,
+    offset: u64,
+    len: u64,
 }
 
 /// The compact directory written at the end of the history file. Readers use
 /// it to find candidate commits and PRs without decoding unrelated records.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct HistoryFileDirectory {
-    commits: Vec<HistoryCommitRecordRef>,
-    path_index: Vec<HistoryPathEntry>,
-    rename_map: Vec<HistoryRenameEntry>,
+    commit_locations: Vec<HistoryCommitLocation>,
+    paths: Vec<HistoryPathDirectoryEntry>,
     prs: Vec<HistoryPullRequestRecordRef>,
+    commit_directory_offset: u64,
+    commit_directory_len: u64,
 }
 
 fn unix_ms() -> u64 {
@@ -1167,45 +1228,48 @@ pub(crate) fn open_reader(root: &Path) -> Result<HistoryReader> {
     HistoryReader::open(root)
 }
 
-fn push_path_commit(path_index: &mut HashMap<String, Vec<u32>>, path: &str, commit: u32) {
-    let entry = path_index.entry(path.to_string()).or_default();
-    if entry.last().copied() != Some(commit) {
-        entry.push(commit);
+fn push_path_commit(
+    path_records: &mut HashMap<String, HistoryPathRecord>,
+    path: &str,
+    commit: u32,
+) {
+    let record = path_records
+        .entry(path.to_string())
+        .or_insert_with(|| HistoryPathRecord {
+            commits: Vec::new(),
+            old_paths: Vec::new(),
+        });
+    if record.commits.last().copied() != Some(commit) {
+        record.commits.push(commit);
     }
 }
 
-fn build_history_path_index(
+fn build_history_path_records(
     commits: &[HistoryCommit],
-) -> Result<(Vec<HistoryPathEntry>, Vec<HistoryRenameEntry>)> {
-    let mut path_index: HashMap<String, Vec<u32>> = HashMap::new();
-    let mut rename_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+) -> Result<Vec<(String, HistoryPathRecord)>> {
+    let mut path_records: HashMap<String, HistoryPathRecord> = HashMap::new();
     for (position, commit) in commits.iter().enumerate() {
         let position = u32::try_from(position)
             .context("history has more commits than the path index can address")?;
         for file in &commit.files {
-            push_path_commit(&mut path_index, &file.path, position);
+            push_path_commit(&mut path_records, &file.path, position);
             if let Some(old_path) = &file.old_path {
-                push_path_commit(&mut path_index, old_path, position);
-                let entry = rename_map.entry(file.path.clone()).or_default();
-                if !entry.contains(old_path) {
-                    entry.push(old_path.clone());
+                push_path_commit(&mut path_records, old_path, position);
+                let record = path_records
+                    .get_mut(&file.path)
+                    .expect("the changed path was just inserted");
+                if !record.old_paths.contains(old_path) {
+                    record.old_paths.push(old_path.clone());
                 }
             }
         }
     }
-    let mut path_index: Vec<HistoryPathEntry> = path_index
-        .into_iter()
-        .map(|(path, commits)| HistoryPathEntry { path, commits })
-        .collect();
-    path_index.sort_by(|left, right| left.path.cmp(&right.path));
-    let rename_map: Vec<HistoryRenameEntry> = rename_map
-        .into_iter()
-        .map(|(path, mut old_paths)| {
-            old_paths.sort();
-            HistoryRenameEntry { path, old_paths }
-        })
-        .collect();
-    Ok((path_index, rename_map))
+    let mut records: Vec<(String, HistoryPathRecord)> = path_records.into_iter().collect();
+    records.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, record) in &mut records {
+        record.old_paths.sort();
+    }
+    Ok(records)
 }
 
 pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
@@ -1213,11 +1277,17 @@ pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let final_path = root.join(HISTORY_FILE);
     let temp_path = dir.join("history.bin.tmp");
-    let (path_index, rename_map) = build_history_path_index(&index.commits)?;
+    let path_records = build_history_path_records(&index.commits)?;
     {
         let file = fs::File::create(&temp_path)
             .with_context(|| format!("failed to create {}", temp_path.display()))?;
         let mut writer = BufWriter::new(file);
+        let serialize_error = |error: bincode::Error| {
+            anyhow::anyhow!(error).context(format!(
+                "failed to serialize history to {}",
+                temp_path.display()
+            ))
+        };
         writer.write_all(&HISTORY_FILE_MAGIC)?;
         writer.write_all(&HISTORY_FILE_FRAMING.to_le_bytes())?;
         let header = HistoryFileHeader {
@@ -1229,30 +1299,46 @@ pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
             refs: index.refs.clone(),
             warnings: index.warnings.clone(),
         };
-        let header_bytes = bincode::serialize(&header)
-            .with_context(|| format!("failed to serialize history to {}", temp_path.display()))?;
+        let header_bytes = bincode::serialize(&header).map_err(serialize_error)?;
         writer.write_all(&(header_bytes.len() as u64).to_le_bytes())?;
         writer.write_all(&header_bytes)?;
         let mut position = HISTORY_PREFIX_LEN + header_bytes.len() as u64;
+        let mut commit_locations = Vec::with_capacity(index.commits.len());
         let mut commit_refs = Vec::with_capacity(index.commits.len());
         for commit in &index.commits {
-            let bytes = bincode::serialize(commit).with_context(|| {
-                format!("failed to serialize history to {}", temp_path.display())
-            })?;
-            let len = bytes.len() as u64;
-            writer.write_all(&bytes)?;
+            let metadata = HistoryCommitMetadataRef {
+                oid: &commit.oid,
+                short: &commit.short,
+                parents: &commit.parents,
+                author_name: &commit.author_name,
+                author_email: &commit.author_email,
+                authored_at: &commit.authored_at,
+                committed_at: &commit.committed_at,
+                subject: &commit.subject,
+                body: &commit.body,
+                refs: &commit.refs,
+            };
+            let metadata_bytes = bincode::serialize(&metadata).map_err(serialize_error)?;
+            let metadata_len = metadata_bytes.len() as u64;
+            writer.write_all(&metadata_bytes)?;
+            commit_locations.push(HistoryCommitLocation {
+                offset: position,
+                len: metadata_len,
+            });
+            position += metadata_len;
+            let files_bytes = bincode::serialize(&commit.files).map_err(serialize_error)?;
+            let files_len = files_bytes.len() as u64;
+            writer.write_all(&files_bytes)?;
             commit_refs.push(HistoryCommitRecordRef {
                 oid: commit.oid.clone(),
-                offset: position,
-                len,
+                files_offset: position,
+                files_len,
             });
-            position += len;
+            position += files_len;
         }
         let mut pr_refs = Vec::with_capacity(index.prs.len());
         for pr in &index.prs {
-            let bytes = bincode::serialize(pr).with_context(|| {
-                format!("failed to serialize history to {}", temp_path.display())
-            })?;
+            let bytes = bincode::serialize(pr).map_err(serialize_error)?;
             let len = bytes.len() as u64;
             writer.write_all(&bytes)?;
             pr_refs.push(HistoryPullRequestRecordRef {
@@ -1262,14 +1348,31 @@ pub fn save(root: &Path, index: &HistoryIndex) -> Result<()> {
             });
             position += len;
         }
+        let mut path_directory = Vec::with_capacity(path_records.len());
+        for (path, record) in &path_records {
+            let bytes = bincode::serialize(record).map_err(serialize_error)?;
+            let len = bytes.len() as u64;
+            writer.write_all(&bytes)?;
+            path_directory.push(HistoryPathDirectoryEntry {
+                path: path.clone(),
+                offset: position,
+                len,
+            });
+            position += len;
+        }
+        let commit_directory_bytes = bincode::serialize(&commit_refs).map_err(serialize_error)?;
+        let commit_directory_offset = position;
+        let commit_directory_len = commit_directory_bytes.len() as u64;
+        writer.write_all(&commit_directory_bytes)?;
+        position += commit_directory_len;
         let directory = HistoryFileDirectory {
-            commits: commit_refs,
-            path_index,
-            rename_map,
+            commit_locations,
+            paths: path_directory,
             prs: pr_refs,
+            commit_directory_offset,
+            commit_directory_len,
         };
-        let dir_bytes = bincode::serialize(&directory)
-            .with_context(|| format!("failed to serialize history to {}", temp_path.display()))?;
+        let dir_bytes = bincode::serialize(&directory).map_err(serialize_error)?;
         let dir_offset = position;
         writer.write_all(&dir_bytes)?;
         writer.write_all(&dir_offset.to_le_bytes())?;
@@ -1291,8 +1394,21 @@ pub(crate) struct HistoryReader {
     file: fs::File,
     header: HistoryFileHeader,
     directory: HistoryFileDirectory,
-    oid_index: HashMap<String, usize>,
-    pr_index: HashMap<u64, usize>,
+    data_start: u64,
+    data_end: u64,
+    commit_refs: Option<Vec<HistoryCommitRecordRef>>,
+    oid_index: Option<HashMap<String, usize>>,
+    pr_index: Option<HashMap<u64, usize>>,
+}
+
+fn read_history_record(file: &mut fs::File, offset: u64, len: u64) -> Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset))
+        .context("failed to seek in history index")?;
+    let mut bytes =
+        vec![0u8; usize::try_from(len).context("history record is too large for this platform")?];
+    file.read_exact(&mut bytes)
+        .context("failed to read history index record")?;
+    Ok(bytes)
 }
 
 impl HistoryReader {
@@ -1365,8 +1481,8 @@ impl HistoryReader {
         let dir_end = dir_offset
             .checked_add(dir_len)
             .ok_or_else(|| decode_error("directory length is out of range"))?;
-        if dir_offset < HISTORY_PREFIX_LEN + header_len || dir_end != file_len - HISTORY_FOOTER_LEN
-        {
+        let data_start = HISTORY_PREFIX_LEN + header_len;
+        if dir_offset < data_start || dir_end != file_len - HISTORY_FOOTER_LEN {
             return Err(decode_error(
                 "directory bounds are invalid; run `alain history index`",
             ));
@@ -1382,47 +1498,39 @@ impl HistoryReader {
             .with_context(|| format!("failed to decode history index {}", path.display()))?;
         let directory: HistoryFileDirectory = bincode::deserialize(&dir_bytes)
             .with_context(|| format!("failed to decode history index {}", path.display()))?;
-        let directory_limit = file_len - HISTORY_FOOTER_LEN;
         let check_record = |offset: u64, len: u64| -> Result<()> {
             let end = offset
                 .checked_add(len)
                 .ok_or_else(|| decode_error("record length is out of range"))?;
-            if offset < HISTORY_PREFIX_LEN + header_len || end > directory_limit {
+            if offset < data_start || end > dir_offset {
                 return Err(decode_error(
                     "record bounds are invalid; run `alain history index`",
                 ));
             }
             Ok(())
         };
-        for record in &directory.commits {
+        for record in &directory.commit_locations {
+            check_record(record.offset, record.len)?;
+        }
+        for record in &directory.paths {
             check_record(record.offset, record.len)?;
         }
         for record in &directory.prs {
             check_record(record.offset, record.len)?;
         }
-        let oid_index: HashMap<String, usize> = directory
-            .commits
-            .iter()
-            .enumerate()
-            .map(|(position, record)| (record.oid.clone(), position))
-            .collect();
-        if oid_index.len() != directory.commits.len() {
-            return Err(decode_error(
-                "duplicate commit records; run `alain history index`",
-            ));
-        }
-        let pr_index: HashMap<u64, usize> = directory
-            .prs
-            .iter()
-            .enumerate()
-            .map(|(position, record)| (record.number, position))
-            .collect();
+        check_record(
+            directory.commit_directory_offset,
+            directory.commit_directory_len,
+        )?;
         Ok(Self {
             file,
             header,
             directory,
-            oid_index,
-            pr_index,
+            data_start,
+            data_end: dir_offset,
+            commit_refs: None,
+            oid_index: None,
+            pr_index: None,
         })
     }
 
@@ -1431,69 +1539,103 @@ impl HistoryReader {
     }
 
     pub(crate) fn commit_count(&self) -> usize {
-        self.directory.commits.len()
+        self.directory.commit_locations.len()
     }
 
-    pub(crate) fn index_of(&self, oid: &str) -> Option<usize> {
-        self.oid_index.get(oid).copied()
+    fn ensure_commit_refs(&mut self) -> Result<()> {
+        if self.commit_refs.is_some() {
+            return Ok(());
+        }
+        let offset = self.directory.commit_directory_offset;
+        let len = self.directory.commit_directory_len;
+        let bytes = read_history_record(&mut self.file, offset, len)?;
+        let refs: Vec<HistoryCommitRecordRef> =
+            bincode::deserialize(&bytes).context("failed to decode history commit directory")?;
+        if refs.len() != self.directory.commit_locations.len() {
+            bail!("history commit directory has the wrong number of records");
+        }
+        for record in &refs {
+            let end = record
+                .files_offset
+                .checked_add(record.files_len)
+                .context("history commit file record length is out of range")?;
+            if record.files_offset < self.data_start || end > self.data_end {
+                bail!("history commit file record bounds are invalid");
+            }
+        }
+        self.commit_refs = Some(refs);
+        Ok(())
     }
 
-    pub(crate) fn candidates_for_paths(&self, paths: &BTreeSet<String>) -> Vec<usize> {
+    pub(crate) fn index_of(&mut self, oid: &str) -> Result<Option<usize>> {
+        self.ensure_commit_refs()?;
+        if self.oid_index.is_none() {
+            let refs = self.commit_refs.as_ref().expect("commit refs just loaded");
+            let mut index = HashMap::with_capacity(refs.len());
+            for (position, record) in refs.iter().enumerate() {
+                if index.insert(record.oid.clone(), position).is_some() {
+                    bail!("duplicate commit records; run `alain history index`");
+                }
+            }
+            self.oid_index = Some(index);
+        }
+        Ok(self
+            .oid_index
+            .as_ref()
+            .and_then(|index| index.get(oid).copied()))
+    }
+
+    fn path_record(&mut self, path: &str) -> Result<Option<HistoryPathRecord>> {
+        let Ok(position) = self
+            .directory
+            .paths
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+        else {
+            return Ok(None);
+        };
+        let offset = self.directory.paths[position].offset;
+        let len = self.directory.paths[position].len;
+        let bytes = read_history_record(&mut self.file, offset, len)?;
+        let record: HistoryPathRecord = bincode::deserialize(&bytes)
+            .with_context(|| format!("failed to decode history path record for {path}"))?;
+        if let Some(index) = record
+            .commits
+            .iter()
+            .find(|index| **index as usize >= self.directory.commit_locations.len())
+        {
+            bail!("history path record for {path} references missing commit {index}");
+        }
+        Ok(Some(record))
+    }
+
+    pub(crate) fn candidates_for_paths(&mut self, paths: &BTreeSet<String>) -> Result<Vec<usize>> {
         let mut indices = Vec::new();
         for path in paths {
-            if let Ok(position) = self
-                .directory
-                .path_index
-                .binary_search_by(|entry| entry.path.as_str().cmp(path))
-            {
-                indices.extend(
-                    self.directory.path_index[position]
-                        .commits
-                        .iter()
-                        .map(|commit| *commit as usize),
-                );
+            if let Some(record) = self.path_record(path)? {
+                indices.extend(record.commits.into_iter().map(|commit| commit as usize));
             }
         }
         indices.sort_unstable();
         indices.dedup();
-        indices
+        Ok(indices)
     }
 
-    pub(crate) fn path_aliases(&self, start: &str) -> BTreeSet<String> {
+    pub(crate) fn path_aliases(&mut self, start: &str) -> Result<BTreeSet<String>> {
         let mut aliases = BTreeSet::new();
         let mut stack = vec![start.to_string()];
         while let Some(path) = stack.pop() {
             if !aliases.insert(path.clone()) {
                 continue;
             }
-            if let Ok(position) = self
-                .directory
-                .rename_map
-                .binary_search_by(|entry| entry.path.as_str().cmp(&path))
-            {
-                for old_path in &self.directory.rename_map[position].old_paths {
-                    if !aliases.contains(old_path) {
-                        stack.push(old_path.clone());
+            if let Some(record) = self.path_record(&path)? {
+                for old_path in record.old_paths {
+                    if !aliases.contains(&old_path) {
+                        stack.push(old_path);
                     }
                 }
             }
         }
-        aliases
-    }
-
-    fn read_record(&mut self, offset: u64, len: u64) -> Result<Vec<u8>> {
-        self.file
-            .seek(SeekFrom::Start(offset))
-            .context("failed to seek in history index")?;
-        let mut bytes = vec![
-            0u8;
-            usize::try_from(len)
-                .context("history record is too large for this platform")?
-        ];
-        self.file
-            .read_exact(&mut bytes)
-            .context("failed to read history index record")?;
-        Ok(bytes)
+        Ok(aliases)
     }
 
     pub(crate) fn load_commits(
@@ -1505,70 +1647,102 @@ impl HistoryReader {
         sorted.dedup();
         let mut commits = BTreeMap::new();
         for index in sorted {
-            let record = self
+            let location = self
                 .directory
-                .commits
+                .commit_locations
                 .get(index)
                 .with_context(|| format!("history commit index {index} is out of range"))?;
-            let offset = record.offset;
-            let len = record.len;
-            let oid = record.oid.clone();
-            let bytes = self.read_record(offset, len)?;
-            let commit: HistoryCommit = bincode::deserialize(&bytes)
-                .with_context(|| format!("failed to decode history commit {oid}"))?;
-            if commit.oid != oid {
-                bail!("history commit record {index} does not match its directory entry");
-            }
-            commits.insert(index, commit);
+            let offset = location.offset;
+            let len = location.len;
+            let bytes = read_history_record(&mut self.file, offset, len)?;
+            let metadata: HistoryCommitMetadata = bincode::deserialize(&bytes)
+                .with_context(|| format!("failed to decode history commit {index}"))?;
+            commits.insert(index, metadata.with_files(Vec::new()));
         }
         Ok(commits)
     }
 
     pub(crate) fn load_all_commits(&mut self) -> Result<Vec<HistoryCommit>> {
-        let Some(first) = self.directory.commits.first() else {
+        self.ensure_commit_refs()?;
+        if self.directory.commit_locations.is_empty() {
             return Ok(Vec::new());
-        };
-        let last = self
-            .directory
-            .commits
+        }
+        let first_offset = self.directory.commit_locations[0].offset;
+        let last_ref = self
+            .commit_refs
+            .as_ref()
+            .expect("commit refs loaded")
             .last()
             .expect("non-empty commit directory");
-        let start = first.offset;
-        let end = last
-            .offset
-            .checked_add(last.len)
+        let end = last_ref
+            .files_offset
+            .checked_add(last_ref.files_len)
             .context("history commit section is out of range")?;
-        let bytes = self.read_record(start, end - start)?;
-        let mut commits = Vec::with_capacity(self.directory.commits.len());
-        for record in &self.directory.commits {
-            let record_start = usize::try_from(record.offset - start)
+        let len = end
+            .checked_sub(first_offset)
+            .context("history commit section is out of range")?;
+        let bytes = read_history_record(&mut self.file, first_offset, len)?;
+        let refs = self.commit_refs.as_ref().expect("commit refs loaded");
+        let mut commits = Vec::with_capacity(self.directory.commit_locations.len());
+        for (index, location) in self.directory.commit_locations.iter().enumerate() {
+            let record = &refs[index];
+            let metadata_start = usize::try_from(location.offset - first_offset)
                 .context("history commit offset is too large")?;
-            let record_end = usize::try_from(record.offset + record.len - start)
+            let metadata_end = usize::try_from(location.offset + location.len - first_offset)
                 .context("history commit end is too large")?;
-            let commit: HistoryCommit = bincode::deserialize(&bytes[record_start..record_end])
+            let files_start = usize::try_from(record.files_offset - first_offset)
+                .context("history files offset is too large")?;
+            let files_end = usize::try_from(record.files_offset + record.files_len - first_offset)
+                .context("history files end is too large")?;
+            let metadata_bytes = bytes
+                .get(metadata_start..metadata_end)
+                .context("history commit metadata range is invalid")?;
+            let files_bytes = bytes
+                .get(files_start..files_end)
+                .context("history file range is invalid")?;
+            let metadata: HistoryCommitMetadata = bincode::deserialize(metadata_bytes)
                 .with_context(|| format!("failed to decode history commit {}", record.oid))?;
-            if commit.oid != record.oid {
+            let files: Vec<HistoryFileChange> = bincode::deserialize(files_bytes)
+                .with_context(|| format!("failed to decode history files {}", record.oid))?;
+            if metadata.oid != record.oid {
                 bail!("history commit record does not match its directory entry");
             }
-            commits.push(commit);
+            commits.push(metadata.with_files(files));
         }
         Ok(commits)
+    }
+
+    fn ensure_pr_index(&mut self) {
+        if self.pr_index.is_none() {
+            let index = self
+                .directory
+                .prs
+                .iter()
+                .enumerate()
+                .map(|(position, record)| (record.number, position))
+                .collect();
+            self.pr_index = Some(index);
+        }
     }
 
     pub(crate) fn load_prs(
         &mut self,
         numbers: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, HistoryPullRequest>> {
+        self.ensure_pr_index();
         let mut prs = BTreeMap::new();
         for number in numbers {
-            let Some(index) = self.pr_index.get(number).copied() else {
+            let Some(index) = self
+                .pr_index
+                .as_ref()
+                .and_then(|index| index.get(number).copied())
+            else {
                 continue;
             };
-            let record = &self.directory.prs[index];
-            let offset = record.offset;
-            let len = record.len;
-            let record_number = record.number;
-            let bytes = self.read_record(offset, len)?;
+            let offset = self.directory.prs[index].offset;
+            let len = self.directory.prs[index].len;
+            let record_number = self.directory.prs[index].number;
+            let bytes = read_history_record(&mut self.file, offset, len)?;
             let pr: HistoryPullRequest = bincode::deserialize(&bytes)
                 .with_context(|| format!("failed to decode pull request {record_number}"))?;
             if pr.number != record_number {
@@ -1593,7 +1767,7 @@ impl HistoryReader {
             .offset
             .checked_add(last.len)
             .context("history pull-request section is out of range")?;
-        let bytes = self.read_record(start, end - start)?;
+        let bytes = read_history_record(&mut self.file, start, end - start)?;
         let mut prs = Vec::with_capacity(self.directory.prs.len());
         for record in &self.directory.prs {
             let record_start = usize::try_from(record.offset - start)
@@ -1988,16 +2162,16 @@ mod tests {
         save(root, &index).unwrap();
         let mut reader = HistoryReader::open(root).unwrap();
         assert_eq!(reader.commit_count(), 2);
-        assert_eq!(reader.index_of(&first), Some(0));
-        assert_eq!(reader.index_of(&second), Some(1));
+        assert_eq!(reader.index_of(&first).unwrap(), Some(0));
+        assert_eq!(reader.index_of(&second).unwrap(), Some(1));
         assert!(reader.warnings()[0].contains("shallow"));
         let paths = BTreeSet::from(["src/a.ts".to_string()]);
-        assert_eq!(reader.candidates_for_paths(&paths), vec![0]);
+        assert_eq!(reader.candidates_for_paths(&paths).unwrap(), vec![0]);
         let prs = reader.load_prs(&BTreeSet::from([7])).unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[&7].head_oid.as_deref(), Some(first.as_str()));
 
-        let unrelated_commit = reader.directory.commits[1].clone();
+        let unrelated_commit = reader.directory.commit_locations[1].clone();
         let unrelated_pr = reader.directory.prs[1].clone();
         drop(reader);
         let mut file = fs::OpenOptions::new()
@@ -2020,6 +2194,31 @@ mod tests {
         assert!(
             load(root).is_err(),
             "a full load should still decode the corrupted unrelated record"
+        );
+
+        // Metadata-only queries also skip the file-change records.
+        save(root, &index).unwrap();
+        let mut reader = HistoryReader::open(root).unwrap();
+        reader.ensure_commit_refs().unwrap();
+        let unrelated_files = reader.commit_refs.as_ref().unwrap()[1].clone();
+        drop(reader);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(HISTORY_FILE))
+            .unwrap();
+        file.seek(SeekFrom::Start(unrelated_files.files_offset))
+            .unwrap();
+        file.write_all(&vec![0xff; unrelated_files.files_len as usize])
+            .unwrap();
+        file.flush().unwrap();
+
+        let mut reader = HistoryReader::open(root).unwrap();
+        let commits = reader.load_commits(&[0, 1]).unwrap();
+        assert_eq!(commits[&1].subject, "unrelated");
+        assert!(commits[&1].files.is_empty());
+        assert!(
+            load(root).is_err(),
+            "a full load should still decode the corrupted file changes"
         );
     }
 }
