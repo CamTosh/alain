@@ -417,3 +417,75 @@ fn a_confirmed_definition_can_have_no_known_callers() {
     assert_eq!(impact.counts.code, 0);
     assert_eq!(impact.evidence.lexical, 0);
 }
+
+#[test]
+fn two_identical_conditions_are_not_merged_into_a_condition_entity() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.ts",
+        r#"export function retryBilling(amount: number) {
+  if (amount > 100) {
+    return 1;
+  }
+  if (amount > 100) {
+    return 2;
+  }
+  return 0;
+}
+"#,
+    );
+    commit(root, "two identical conditions");
+    write(
+        root,
+        "src/retry.ts",
+        r#"export function retryBilling(amount: number) {
+  if (amount > 100) {
+    return 1;
+  }
+  if (amount > 50) {
+    return 2;
+  }
+  return 0;
+}
+"#,
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    // Only the enclosing function is a changed entity. The two identical
+    // conditions are not merged or split into condition symbols, and no
+    // condition identity is claimed.
+    assert!(summary
+        .symbols
+        .iter()
+        .all(|symbol| symbol.kind != "condition"));
+    let function = summary
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "retryBilling")
+        .expect("enclosing function change");
+    assert!(function.aspects.iter().any(|aspect| aspect == "body"));
+    assert!(function
+        .match_evidence
+        .iter()
+        .any(|token| token == "body_changed"));
+
+    let removed: Vec<&String> = function
+        .hunks
+        .iter()
+        .flat_map(|hunk| hunk.removed.iter())
+        .collect();
+    let added: Vec<&String> = function
+        .hunks
+        .iter()
+        .flat_map(|hunk| hunk.added.iter())
+        .collect();
+    assert!(removed.iter().any(|line| line.contains("amount > 100")));
+    assert!(added.iter().any(|line| line.contains("amount > 50")));
+    assert!(
+        !added.iter().any(|line| line.contains("amount > 100")),
+        "the untouched identical condition must not be reported as edited: {added:?}"
+    );
+}

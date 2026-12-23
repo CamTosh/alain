@@ -131,6 +131,10 @@ work on every data command.
 ## Correctness and limits
 
 - References are lexical. Alain is not an LSP or a type checker.
+- `changed` exposes cdiff's aspects, signature before/after, match evidence and
+  bounded hunks. A condition change is still shown as its enclosing declaration
+  with a body hunk: there is no condition identity yet. cdiff `confidence` and
+  `match_evidence` are matcher output, not protocol evidence strengths.
 - `why` is file/path history, not line-level blame. It returns commit messages,
   PR descriptions and review/conversation comments when the history index was
   built with `--fetch-prs`. Review approvals, issue trackers and ADRs are not

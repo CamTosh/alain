@@ -880,6 +880,10 @@ pub struct ChangedFileSummary {
 }
 
 /// One semantic change reported by cdiff.
+///
+/// `confidence` is cdiff's *match* confidence: how sure the matcher is that
+/// the old and new declarations are the same entity. It is not Alain's
+/// protocol evidence strength and must never be used as one.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChangedSymbolSummary {
     pub name: String,
@@ -890,6 +894,59 @@ pub struct ChangedSymbolSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     pub confidence: f64,
+    /// cdiff's semantic aspects for this change, for example `signature`,
+    /// `body`, `metadata`, `branch` or `origin`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aspects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_after: Option<String>,
+    /// cdiff's match-evidence tokens (for example `signature_changed`,
+    /// `same_name`, `new_symbol`). Alain also appends `body_changed`,
+    /// `metadata_changed` or `branch_changed` when cdiff reports the aspect
+    /// without an equivalent evidence token. These tokens describe how the
+    /// parser and matcher linked the change; they are not protocol evidence
+    /// strengths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_evidence: Vec<String>,
+    /// Bounded changed-line hunks clipped to this declaration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hunks: Vec<ChangedHunk>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hunks_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaking: Option<bool>,
+    /// File role reported by cdiff for the change (source/test/docs/...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<FileRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
+    /// True when cdiff matched the declaration to more than one candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambiguous: Option<bool>,
+}
+
+/// Inclusive line range for one side of a changed-line hunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedLineRange {
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// One contiguous changed-line hunk reported by cdiff for a change.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChangedHunk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<ChangedLineRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<ChangedLineRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// The changed view attached to every context response.

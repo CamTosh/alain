@@ -25,12 +25,45 @@
     "symbol_count": 1,
     "symbols": [
       {
+        "aspects": [
+          "signature"
+        ],
+        "breaking": true,
         "change": "modify",
         "confidence": 0.95,
+        "hunks": [
+          {
+            "added": [
+              "export function retryPayment(amount: number, attempts: number, currency: string) {"
+            ],
+            "new": {
+              "end_line": 1,
+              "start_line": 1
+            },
+            "old": {
+              "end_line": 1,
+              "start_line": 1
+            },
+            "removed": [
+              "export function retryPayment(amount: number, attempts: number) {"
+            ]
+          }
+        ],
         "kind": "function",
+        "match_evidence": [
+          "body_hash_equal",
+          "signature_changed",
+          "same_name",
+          "same_file",
+          "same_parent",
+          "same_qualified_name"
+        ],
         "name": "retryPayment",
         "old_path": "src/retry.ts",
-        "path": "src/retry.ts"
+        "path": "src/retry.ts",
+        "role": "source",
+        "signature_after": "retryPayment(amount: number, attempts: number, currency: string)",
+        "signature_before": "retryPayment(amount: number, attempts: number)"
       }
     ]
   },

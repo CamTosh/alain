@@ -21,6 +21,7 @@ cargo test -p alain-engine --test adversarial
 | 10 | A path has no git history | Historical authorship is unknown | `a_path_with_no_git_history_has_unknown_authorship` |
 | 11 | A symbol does not exist | No definitions, no fabricated references, an explicit error from `why` | `missing_symbol_does_not_fabricate_a_definition` |
 | 12 | A confirmed declaration has no callers | Confirmed definition, zero known code references, no consumers | `a_confirmed_definition_can_have_no_known_callers` |
+| 13 | Two identical conditions in different branches | Only the enclosing function is a changed entity; the hunk shows the edited expression, but no condition identity is claimed or merged | `two_identical_conditions_are_not_merged_into_a_condition_entity` |
 
 The table also encodes a product rule: relevance and evidence are independent.
 A lexical call site can be ranked first; an inferred task match can be highly

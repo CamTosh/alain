@@ -102,6 +102,11 @@ Per-item labels: `DefinitionView.evidence`,
 files where the response reports them. The four strength labels are additive to
 the v1 response fields; consumers should preserve them.
 
+`ChangedSymbolSummary.confidence` and `ChangedSymbolSummary.match_evidence` are
+cdiff matcher output, not protocol evidence strengths. `confidence` is a match
+confidence (0–1); `match_evidence` is a list of cdiff evidence tokens. A high
+match confidence never upgrades an evidence label.
+
 Evidence and relevance are independent dimensions. `score`, rank order, limits
 and reference counts are relevance. Evidence strength is reliability. The engine
 never upgrades a lexical match because it scores well, and never ranks a
@@ -203,6 +208,42 @@ bounded file/symbol lists, by-type counts, truncation flag, warnings. Semantic
 source is cdiff. The file list is the full git changed-file set (modified files
 included, with old/new paths for renames and moves); semantic changes may cover
 fewer files.
+
+Each `ChangedSymbolSummary` exposes cdiff's detail without inventing more:
+
+- `aspects`: semantic aspects, such as `signature`, `body`, `metadata`, `branch`
+  or `origin`. `body` means the declaration body changed, not that a specific
+  condition entity changed.
+- `signature_before` / `signature_after`: the declaration signature when cdiff
+  reports a signature aspect.
+- `match_evidence`: cdiff match-evidence tokens (`new_symbol`, `removed_symbol`,
+  `signature_changed`, `same_name`, ...). Alain appends `body_changed`,
+  `metadata_changed` or `branch_changed` when cdiff reports the aspect without
+  an equivalent token. These are matcher facts, not protocol evidence labels.
+- `hunks`: at most four hunks per change, each with at most four changed lines
+  per side. A hunk carries `old`/`new` inclusive line ranges, `removed` and
+  `added` lines (without diff prefixes), and `truncated` when the snippet was
+  clipped. `hunks_truncated` marks omitted hunks. Line ranges always describe
+  the full hunk.
+- `breaking`, `role`, `renamed_from`, `ambiguous`: additional cdiff attributes
+  when present.
+
+`confidence` remains cdiff's match confidence, not protocol evidence strength.
+Field add, remove and rename changes appear as `field` symbols. A field type
+change appears as `field modify` with `signature` before/after.
+`signature_before`/`signature_after` are the parser's text; they are not a
+compiler type check.
+
+Condition ambiguity is explicit: cdiff 0.3.2 reports a runtime condition change
+as the enclosing function/type `modify` with an `aspects: ["body"]` hunk. There
+is no condition symbol, identity or branch path, so two identical conditions in
+different branches are not merged and Alain does not claim which condition
+changed. Enum variant changes are likewise reported only as the enclosing enum
+`modify` with a hunk; the variant is not a separate symbol.
+
+Hunks are bounded, not a complete patch. The `changed` lists are also bounded
+(`files`, `symbols`); `file_count` and `symbol_count` stay exact and
+`lists_truncated` says when a list was clipped.
 
 ## `impact`
 

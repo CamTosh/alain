@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `changed` now exposes cdiff's semantic detail instead of dropping it:
+  `aspects`, `signature_before`/`signature_after`, cdiff `match_evidence`
+  tokens, bounded `hunks` (old/new line ranges, removed/added lines, truncated),
+  `hunks_truncated`, `breaking`, `role`, `renamed_from` and `ambiguous`. These
+  fields are the same in CLI JSON, TOON, MCP and the embedded context summary.
+  `confidence` remains cdiff's match confidence, not protocol evidence.
+- Added semantic-detail tests for field type changes, field add/remove/rename,
+  a runtime condition change inside a function, and the honest enum-variant
+  limitation (cdiff 0.3.2 reports the enclosing enum only). Added adversarial
+  gate 13: two identical conditions are not merged into a condition entity and
+  no condition identity is claimed.
 - Added a four-level evidence model across the protocol: `confirmed`, `lexical`,
   `inferred` and `unknown`. Every relationship-bearing response carries an
   `evidence` summary and legend; context reasons have parallel `reason_evidence`;

@@ -241,6 +241,120 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
 }
 
 #[test]
+fn cli_and_mcp_changed_return_the_same_structured_detail() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::write(
+        root.join("src/retry.ts"),
+        "export function retryPayment(amount: number) {\n  if (amount > 100) {\n    return amount;\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "add condition"]);
+    fs::write(
+        root.join("src/retry.ts"),
+        "export function retryPayment(amount: number) {\n  if (amount > 50) {\n    return amount;\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    let index = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["index", "--repo"])
+        .arg(root)
+        .output()
+        .expect("alain index");
+    assert!(
+        index.status.success(),
+        "index failed: {}",
+        String::from_utf8_lossy(&index.stderr)
+    );
+
+    let cli = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["changed", "--repo"])
+        .arg(root)
+        .args(["--format", "json"])
+        .output()
+        .expect("alain changed");
+    assert!(
+        cli.status.success(),
+        "changed failed: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli_json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["mcp", "serve", "--repo"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        writeln!(stdin, "{}", serde_json::to_string(&message).unwrap()).unwrap();
+        stdin.flush().unwrap();
+    };
+
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+    }));
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "changed", "arguments": {}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    let mcp_json: serde_json::Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(cli_json, mcp_json);
+
+    let symbol = &cli_json["symbols"][0];
+    assert_eq!(symbol["aspects"][0], "body");
+    assert!(symbol["match_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|token| token == "body_changed"));
+    assert!(symbol["hunks"][0]["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str().unwrap().contains("amount > 100")));
+    assert!(symbol["hunks"][0]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str().unwrap().contains("amount > 50")));
+
+    let text = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["changed", "--repo"])
+        .arg(root)
+        .args(["--format", "text"])
+        .output()
+        .expect("alain changed text");
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("aspects: body"), "{text}");
+    assert!(text.contains("match evidence:"), "{text}");
+    assert!(text.contains("body_changed"), "{text}");
+    assert!(text.contains("hunk old"), "{text}");
+    assert!(text.contains("amount > 100"), "{text}");
+    assert!(text.contains("amount > 50"), "{text}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn cli_formats_json_toon_and_text() {
     let temp = fixture();
     let root = temp.path();

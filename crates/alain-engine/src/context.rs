@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use alain_core::{
-    estimate_tokens, task_terms, ChangedFileSummary, ChangedSummary, ChangedSymbolSummary,
-    ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats, ContextSymbol,
-    EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol, OmittedItem, ParseState,
-    ResolvedRevision, RevisionSpec,
+    estimate_tokens, task_terms, ChangedFileSummary, ChangedHunk, ChangedLineRange, ChangedSummary,
+    ChangedSymbolSummary, ContextCoverage, ContextItem, ContextRequest, ContextResponse,
+    ContextStats, ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol,
+    OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -58,10 +58,17 @@ fn file_change_str(kind: FileChangeType) -> &'static str {
     }
 }
 
+/// Hunks are bounded per change so one commit cannot turn `changed` into a
+/// full patch. The line range stays complete; only the snippet is clipped.
+const CHANGED_SNIPPET_LINES: usize = 4;
+const CHANGED_MAX_HUNKS: usize = 4;
+
 fn semantic_options() -> Options {
     Options {
         detail: Detail::Full,
-        snippets: false,
+        snippets: true,
+        snippet_lines: CHANGED_SNIPPET_LINES,
+        max_hunks: CHANGED_MAX_HUNKS,
         impact: ImpactMode::Off,
         limit: 0,
         offset: 0,
@@ -84,6 +91,85 @@ fn execute_cdiff(root: &Path, resolved: &ResolvedRevision) -> Result<DiffRespons
         options: semantic_options(),
     };
     Engine::execute(request).map_err(|error| anyhow::anyhow!("cdiff failed: {error}"))
+}
+
+fn attribute_strings(change: &sd_core::schema::Change, key: &str) -> Vec<String> {
+    change
+        .attributes
+        .get(key)
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attribute_string(change: &sd_core::schema::Change, key: &str) -> Option<String> {
+    change
+        .attributes
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
+fn attribute_bool(change: &sd_core::schema::Change, key: &str) -> Option<bool> {
+    change.attributes.get(key).and_then(|value| value.as_bool())
+}
+
+fn signature_pair(change: &sd_core::schema::Change) -> (Option<String>, Option<String>) {
+    let signature = change.attributes.get("signature");
+    let side = |key: &str| {
+        signature
+            .and_then(|value| value.get(key))
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    };
+    (side("before"), side("after"))
+}
+
+/// cdiff reports a body-only change through `attributes.aspects`; it has
+/// evidence tokens for signature, metadata and branch changes but not for
+/// body changes. Append the corresponding token so callers can test one
+/// convention. The token is derived, not an extra matcher claim.
+fn match_evidence(change: &sd_core::schema::Change, aspects: &[String]) -> Vec<String> {
+    let mut evidence = change.evidence.clone();
+    for aspect in ["body", "metadata", "branch"] {
+        if aspects.iter().any(|value| value == aspect) {
+            let token = format!("{aspect}_changed");
+            if !evidence.iter().any(|existing| existing == &token) {
+                evidence.push(token);
+            }
+        }
+    }
+    evidence
+}
+
+fn project_hunk(hunk: &sd_core::schema::ChangeHunk) -> ChangedHunk {
+    let range = |range: sd_core::schema::LineRange| ChangedLineRange {
+        start_line: range.start_line,
+        end_line: range.end_line,
+    };
+    ChangedHunk {
+        old: hunk.old.map(range),
+        new: hunk.new.map(range),
+        removed: hunk.removed.clone(),
+        added: hunk.added.clone(),
+        truncated: hunk.truncated,
+    }
+}
+
+fn project_role(role: sd_core::schema::FileRole) -> FileRole {
+    match role {
+        sd_core::schema::FileRole::Source => FileRole::Source,
+        sd_core::schema::FileRole::Test => FileRole::Test,
+        sd_core::schema::FileRole::Docs => FileRole::Docs,
+        sd_core::schema::FileRole::Config => FileRole::Config,
+        sd_core::schema::FileRole::Migration => FileRole::Migration,
+        sd_core::schema::FileRole::Generated => FileRole::Generated,
+    }
 }
 
 fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeContext> {
@@ -161,6 +247,8 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
             change: change_type.clone(),
             path: path.clone(),
         });
+        let aspects = attribute_strings(change, "aspects");
+        let (signature_before, signature_after) = signature_pair(change);
         summary.symbols.push(ChangedSymbolSummary {
             name: change.name.clone(),
             kind,
@@ -168,6 +256,16 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
             path,
             old_path,
             confidence: change.confidence,
+            aspects: aspects.clone(),
+            signature_before,
+            signature_after,
+            match_evidence: match_evidence(change, &aspects),
+            hunks: change.hunks.iter().map(project_hunk).collect(),
+            hunks_truncated: change.hunks_truncated,
+            breaking: attribute_bool(change, "breaking"),
+            role: change.role.map(project_role),
+            renamed_from: attribute_string(change, "renamed_from"),
+            ambiguous: attribute_bool(change, "ambiguous"),
         });
     }
     Ok(ChangeContext {
@@ -341,6 +439,16 @@ fn from_diff(index: &Index, input: &str) -> ChangeContext {
                     path,
                     old_path: None,
                     confidence: 0.5,
+                    aspects: Vec::new(),
+                    signature_before: None,
+                    signature_after: None,
+                    match_evidence: Vec::new(),
+                    hunks: Vec::new(),
+                    hunks_truncated: false,
+                    breaking: None,
+                    role: None,
+                    renamed_from: None,
+                    ambiguous: None,
                 });
             }
         }

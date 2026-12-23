@@ -10,9 +10,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alain_core::{
-    ChangedSummary, ContextRequest, ContextResponse, ExplainResponse, HistorySearchResponse,
-    HistorySummary, ImpactResponse, Index, IndexSummary, OwnersResponse, ProjectIndexSummary,
-    RefsResponse, RevisionSpec, SearchResponse, WhyResponse,
+    ChangedLineRange, ChangedSummary, ContextRequest, ContextResponse, ExplainResponse,
+    HistorySearchResponse, HistorySummary, ImpactResponse, Index, IndexSummary, OwnersResponse,
+    ProjectIndexSummary, RefsResponse, RevisionSpec, SearchResponse, WhyResponse,
 };
 use alain_engine::{ProgressEvent, ProgressSink, Repo};
 use anyhow::{anyhow, bail, Context, Result};
@@ -1237,6 +1237,14 @@ fn run_changed(args: ChangedArgs) -> Result<()> {
     emit(format, &summary, &render_changed(&summary))
 }
 
+fn render_line_range(range: ChangedLineRange) -> String {
+    if range.start_line == range.end_line {
+        range.start_line.to_string()
+    } else {
+        format!("{}-{}", range.start_line, range.end_line)
+    }
+}
+
 /// Human-readable change summary, shared by the CLI and MCP.
 pub(crate) fn render_changed(summary: &ChangedSummary) -> String {
     let mut out = String::new();
@@ -1261,11 +1269,63 @@ pub(crate) fn render_changed(summary: &ChangedSummary) -> String {
         let _ = writeln!(out, "file  {}  {}", file.change, file.path);
     }
     for symbol in &summary.symbols {
+        let path = symbol
+            .path
+            .as_deref()
+            .map(|path| format!("  {path}"))
+            .unwrap_or_default();
         let _ = writeln!(
             out,
-            "sym   {}  {}  {}  confidence {:.2}",
-            symbol.change, symbol.kind, symbol.name, symbol.confidence
+            "sym   {}  {}  {}{}  match confidence {:.2}",
+            symbol.change, symbol.kind, symbol.name, path, symbol.confidence
         );
+        if !symbol.aspects.is_empty() {
+            let _ = writeln!(out, "      aspects: {}", symbol.aspects.join(", "));
+        }
+        if symbol.signature_before.is_some() || symbol.signature_after.is_some() {
+            let before = symbol.signature_before.as_deref().unwrap_or("(none)");
+            let after = symbol.signature_after.as_deref().unwrap_or("(none)");
+            let _ = writeln!(out, "      signature: {before} -> {after}");
+        }
+        if !symbol.match_evidence.is_empty() {
+            let _ = writeln!(
+                out,
+                "      match evidence: {}",
+                symbol.match_evidence.join(", ")
+            );
+        }
+        if let Some(breaking) = symbol.breaking {
+            let _ = writeln!(out, "      breaking: {breaking}");
+        }
+        if let Some(renamed_from) = &symbol.renamed_from {
+            let _ = writeln!(out, "      renamed from: {renamed_from}");
+        }
+        if symbol.ambiguous == Some(true) {
+            let _ = writeln!(out, "      ambiguous match");
+        }
+        for hunk in &symbol.hunks {
+            let old = hunk
+                .old
+                .map(render_line_range)
+                .unwrap_or_else(|| "(none)".to_string());
+            let new = hunk
+                .new
+                .map(render_line_range)
+                .unwrap_or_else(|| "(none)".to_string());
+            let _ = writeln!(out, "      hunk old {old} new {new}");
+            for line in &hunk.removed {
+                let _ = writeln!(out, "        -{line}");
+            }
+            for line in &hunk.added {
+                let _ = writeln!(out, "        +{line}");
+            }
+            if hunk.truncated {
+                let _ = writeln!(out, "        (hunk snippet truncated)");
+            }
+        }
+        if symbol.hunks_truncated {
+            let _ = writeln!(out, "      more hunks omitted");
+        }
     }
     if summary.lists_truncated {
         let _ = writeln!(out, "lists truncated; counts are exact.");
