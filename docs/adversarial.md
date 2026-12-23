@@ -21,7 +21,12 @@ cargo test -p alain-engine --test adversarial
 | 10 | A path has no git history | Historical authorship is unknown | `a_path_with_no_git_history_has_unknown_authorship` |
 | 11 | A symbol does not exist | No definitions, no fabricated references, an explicit error from `why` | `missing_symbol_does_not_fabricate_a_definition` |
 | 12 | A confirmed declaration has no callers | Confirmed definition, zero known code references, no consumers | `a_confirmed_definition_can_have_no_known_callers` |
-| 13 | Two identical conditions in different branches | Only the enclosing function is a changed entity; the hunk shows the edited expression, but no condition identity is claimed or merged | `two_identical_conditions_are_not_merged_into_a_condition_entity` |
+| 13 | A condition change inside a function | The enclosing function is still a changed symbol; condition detail is additive and does not invent a condition symbol | `two_identical_conditions_are_not_merged_into_a_condition_entity` |
+| 14 | Two identical conditions in different branches | One edit in one branch produces one `conditions` modify with that branch path; the other condition is not merged or relabelled | `two_identical_conditions_are_distinct_branch_entities` |
+| 15 | A condition inserted above others | Only the new condition is `add`; later conditions keep their identity | `condition_insertion_above_does_not_relabel_later_conditions` |
+| 16 | A condition moved to another function | The move is `inferred`, not `confirmed` | `a_condition_move_is_inferred_not_confirmed` |
+| 17 | Duplicate candidates for a condition identity | The delta is explicitly `ambiguous` and its evidence is `unknown` | `an_ambiguous_condition_change_is_unknown` |
+| 18 | Conditions in a language without an extractor | `condition_coverage.files_unsupported` is explicit; the context coverage note says the file was not scanned; evidence includes `unknown` | `unsupported_language_conditions_are_explicit_unknown_coverage` |
 
 The table also encodes a product rule: relevance and evidence are independent.
 A lexical call site can be ranked first; an inferred task match can be highly

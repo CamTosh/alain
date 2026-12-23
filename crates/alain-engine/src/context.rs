@@ -9,15 +9,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use alain_core::{
-    estimate_tokens, task_terms, ChangedFileSummary, ChangedHunk, ChangedLineRange, ChangedSummary,
-    ChangedSymbolSummary, ContextCoverage, ContextItem, ContextRequest, ContextResponse,
-    ContextStats, ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol,
-    OmittedItem, ParseState, ResolvedRevision, RevisionSpec,
+    estimate_tokens, task_terms, ChangedConditionSummary, ChangedFileSummary, ChangedHunk,
+    ChangedLineRange, ChangedSummary, ChangedSymbolSummary, ConditionCoverage, ConditionLocation,
+    ConditionRange, ContextCoverage, ContextItem, ContextRequest, ContextResponse, ContextStats,
+    ContextSymbol, EvidenceStrength, EvidenceSummary, FileRole, Index, IndexedSymbol, OmittedItem,
+    ParseState, ResolvedRevision, RevisionSpec,
 };
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use sd_core::schema::{
-    Detail, DiffRequest, DiffResponse, FileChangeType, ImpactMode, Options, RequestSource,
+    ChangeType, ControlChange, Detail, DiffRequest, DiffResponse, FileChangeType, ImpactMode,
+    Options, RequestSource,
 };
 use sd_engine::Engine;
 use sd_git::GitRepo;
@@ -91,6 +93,64 @@ fn execute_cdiff(root: &Path, resolved: &ResolvedRevision) -> Result<DiffRespons
         options: semantic_options(),
     };
     Engine::execute(request).map_err(|error| anyhow::anyhow!("cdiff failed: {error}"))
+}
+
+fn project_condition_location(location: &sd_core::schema::ControlLocation) -> ConditionLocation {
+    ConditionLocation {
+        file: location.file.clone(),
+        id: location.id.clone(),
+        condition_kind: location.kind.as_str().to_string(),
+        expression: location.expression.clone(),
+        expression_hash: location.expression_hash.clone(),
+        enclosing: location.enclosing.clone(),
+        container: location.container.clone(),
+        range: ConditionRange {
+            start_line: location.range.start_line,
+            start_column: location.range.start_column,
+            end_line: location.range.end_line,
+            end_column: location.range.end_column,
+        },
+        branch_path: location.branch_path.clone(),
+        label: location.label.clone(),
+    }
+}
+
+fn project_condition(change: &ControlChange) -> ChangedConditionSummary {
+    let ambiguous = change
+        .attributes
+        .get("ambiguous")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let ambiguous_reason = change
+        .attributes
+        .get("ambiguous_reason")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let parse_degraded = change
+        .evidence
+        .iter()
+        .any(|token| token == "parse_degraded");
+    let evidence = if ambiguous || parse_degraded {
+        EvidenceStrength::Unknown
+    } else if change.kind == ChangeType::Move {
+        EvidenceStrength::Inferred
+    } else {
+        EvidenceStrength::Confirmed
+    };
+    ChangedConditionSummary {
+        id: change.id.clone(),
+        change: change.kind.as_str().to_string(),
+        condition_kind: change.control_kind.as_str().to_string(),
+        language: change.language.as_str().to_string(),
+        expression: change.expression.clone(),
+        old: change.old.as_ref().map(project_condition_location),
+        new: change.new.as_ref().map(project_condition_location),
+        confidence: change.confidence,
+        match_evidence: change.evidence.clone(),
+        ambiguous,
+        ambiguous_reason,
+        evidence,
+    }
 }
 
 fn attribute_strings(change: &sd_core::schema::Change, key: &str) -> Vec<String> {
@@ -186,8 +246,11 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
         source: "cdiff".to_string(),
         file_count: changed_entries.len(),
         symbol_count: response.changes.len(),
+        condition_count: 0,
         files: Vec::new(),
         symbols: Vec::new(),
+        conditions: Vec::new(),
+        condition_coverage: None,
         by_type: BTreeMap::new(),
         lists_truncated: false,
         warnings: response
@@ -268,6 +331,18 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
             ambiguous: attribute_bool(change, "ambiguous"),
         });
     }
+    summary.condition_count = response.control_changes.len();
+    summary.conditions = response
+        .control_changes
+        .iter()
+        .map(project_condition)
+        .collect();
+    summary.condition_coverage = Some(ConditionCoverage {
+        supported_languages: response.control_coverage.supported_languages.clone(),
+        nodes_old: response.control_coverage.nodes_old,
+        nodes_new: response.control_coverage.nodes_new,
+        files_unsupported: response.control_coverage.files_unsupported,
+    });
     Ok(ChangeContext {
         summary,
         changed_files,
@@ -470,17 +545,26 @@ pub fn changed(root: &Path, spec: &RevisionSpec) -> Result<ChangedSummary> {
     let resolved = git::resolve_revision(root, spec)?;
     let context = from_semantic(root, &resolved)?;
     let mut summary = context.summary;
-    truncate_summary(&mut summary, 200, 400);
+    truncate_summary(&mut summary, 200, 400, 400);
     Ok(summary)
 }
 
-fn truncate_summary(summary: &mut ChangedSummary, max_files: usize, max_symbols: usize) {
+fn truncate_summary(
+    summary: &mut ChangedSummary,
+    max_files: usize,
+    max_symbols: usize,
+    max_conditions: usize,
+) {
     if summary.files.len() > max_files {
         summary.files.truncate(max_files);
         summary.lists_truncated = true;
     }
     if summary.symbols.len() > max_symbols {
         summary.symbols.truncate(max_symbols);
+        summary.lists_truncated = true;
+    }
+    if summary.conditions.len() > max_conditions {
+        summary.conditions.truncate(max_conditions);
         summary.lists_truncated = true;
     }
 }
@@ -1210,7 +1294,7 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
     stats.changed_symbols = change.changed_symbols.len();
 
     let mut summary = change.summary.clone();
-    truncate_summary(&mut summary, 40, 80);
+    truncate_summary(&mut summary, 40, 80, 80);
     summary.revision = resolved.clone();
 
     let summary_count = summary.file_count;
@@ -1236,11 +1320,23 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
     } else {
         notes.push("No changed symbols were available; this pack is task-ranked.".into());
     }
-    if summary.file_count > summary.files.len() || summary.symbol_count > summary.symbols.len() {
+    if summary.file_count > summary.files.len()
+        || summary.symbol_count > summary.symbols.len()
+        || summary.condition_count > summary.conditions.len()
+    {
         notes.push(
-            "Changed-file and changed-symbol lists are capped in this response; counts are exact."
+            "Changed-file, changed-symbol and condition lists are capped in this response; counts are exact."
                 .into(),
         );
+    }
+    if let Some(condition_coverage) = &summary.condition_coverage {
+        if condition_coverage.files_unsupported > 0 {
+            notes.push(format!(
+                "Condition extraction covered {} in this revision; {} changed parsed file(s) in other languages were not scanned for conditions.",
+                condition_coverage.supported_languages.join("/"),
+                condition_coverage.files_unsupported
+            ));
+        }
     }
 
     let skipped_examples = index.skipped.iter().take(12).cloned().collect();
@@ -1280,6 +1376,17 @@ pub fn build(index: &Index, root: &Path, request: &ContextRequest) -> Result<Con
             .flat_map(|item| item.reason_evidence.iter().copied()),
     );
     evidence.unknown += coverage.changed_files_unparsed;
+    for condition in &change.summary.conditions {
+        match condition.evidence {
+            EvidenceStrength::Confirmed => evidence.confirmed += 1,
+            EvidenceStrength::Lexical => evidence.lexical += 1,
+            EvidenceStrength::Inferred => evidence.inferred += 1,
+            EvidenceStrength::Unknown => evidence.unknown += 1,
+        }
+    }
+    if let Some(condition_coverage) = &change.summary.condition_coverage {
+        evidence.unknown += condition_coverage.files_unsupported;
+    }
     let human_summary = format!(
         "{} files · {} symbols · {} tests · {} / {} estimated tokens · {} changed symbols",
         stats.files,

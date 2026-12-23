@@ -489,3 +489,192 @@ fn two_identical_conditions_are_not_merged_into_a_condition_entity() {
         "the untouched identical condition must not be reported as edited: {added:?}"
     );
 }
+
+#[test]
+fn two_identical_conditions_are_distinct_branch_entities() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.ts",
+        r#"export function f(a: number, x: number) {
+  if (a > 0) {
+    if (x > 0) {
+      return 1;
+    } else {
+      return 2;
+    }
+  } else {
+    if (x > 0) {
+      return 3;
+    } else {
+      return 4;
+    }
+  }
+  return 0;
+}
+"#,
+    );
+    commit(root, "two identical conditions");
+    write(
+        root,
+        "src/retry.ts",
+        r#"export function f(a: number, x: number) {
+  if (a > 0) {
+    if (x > 1) {
+      return 1;
+    } else {
+      return 2;
+    }
+  } else {
+    if (x > 0) {
+      return 3;
+    } else {
+      return 4;
+    }
+  }
+  return 0;
+}
+"#,
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    assert_eq!(summary.condition_count, 1);
+    let condition = &summary.conditions[0];
+    assert_eq!(condition.change, "modify");
+    assert_eq!(condition.evidence, EvidenceStrength::Confirmed);
+    assert_eq!(
+        condition.new.as_ref().unwrap().branch_path,
+        vec!["if:then".to_string()]
+    );
+    assert_eq!(condition.old.as_ref().unwrap().expression, "x > 0");
+    assert_eq!(condition.new.as_ref().unwrap().expression, "x > 1");
+}
+
+#[test]
+fn condition_insertion_above_does_not_relabel_later_conditions() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number, b: number) {\n  if (a > 1) {\n    return 1;\n  } else {\n    return 0;\n  }\n  if (b > 2) {\n    return 2;\n  } else {\n    return 0;\n  }\n}\n",
+    );
+    commit(root, "base");
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number, b: number) {\n  if (a > 0) {\n    return 0;\n  } else {\n    return 0;\n  }\n  if (a > 1) {\n    return 1;\n  } else {\n    return 0;\n  }\n  if (b > 2) {\n    return 2;\n  } else {\n    return 0;\n  }\n}\n",
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    assert_eq!(summary.condition_count, 1);
+    assert_eq!(summary.conditions[0].change, "add");
+    assert_eq!(summary.conditions[0].expression, "a > 0");
+    assert!(summary
+        .conditions
+        .iter()
+        .all(|condition| condition.change == "add"));
+}
+
+#[test]
+fn a_condition_move_is_inferred_not_confirmed() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number) {\n  if (a > 0) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\nexport function g(a: number) {\n  return a;\n}\n",
+    );
+    commit(root, "base");
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number) {\n  return a;\n}\nexport function g(a: number) {\n  if (a > 0) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\n",
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    let condition = summary
+        .conditions
+        .iter()
+        .find(|condition| condition.change == "move")
+        .expect("moved condition");
+    assert_eq!(condition.evidence, EvidenceStrength::Inferred);
+    assert!(condition
+        .match_evidence
+        .iter()
+        .any(|token| token == "different_scope"));
+}
+
+#[test]
+fn an_ambiguous_condition_change_is_unknown() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number) {\n  if (a > 0) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\n",
+    );
+    commit(root, "base");
+    write(
+        root,
+        "src/retry.ts",
+        "export function f(a: number) {\n  if (a > 0) {\n    return 0;\n  } else {\n    return 0;\n  }\n  if (a > 0) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\n",
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    let condition = &summary.conditions[0];
+    assert_eq!(condition.change, "add");
+    assert!(condition.ambiguous);
+    assert_eq!(
+        condition.ambiguous_reason.as_deref(),
+        Some("duplicate_signature")
+    );
+    assert_eq!(condition.evidence, EvidenceStrength::Unknown);
+}
+
+#[test]
+fn unsupported_language_conditions_are_explicit_unknown_coverage() {
+    let temp = init_repo();
+    let root = temp.path();
+    write(
+        root,
+        "src/retry.py",
+        "def retry(amount):\n    if amount > 1:\n        return 1\n    return 0\n",
+    );
+    commit(root, "python base");
+    write(
+        root,
+        "src/retry.py",
+        "def retry(amount):\n    if amount > 2:\n        return 1\n    return 0\n",
+    );
+
+    let repo = Repo::open(root).unwrap();
+    let summary = repo.changed(&RevisionSpec::Worktree).unwrap();
+    assert_eq!(summary.condition_count, 0);
+    assert!(summary.conditions.is_empty());
+    let coverage = summary.condition_coverage.as_ref().unwrap();
+    assert_eq!(coverage.files_unsupported, 1);
+    assert!(!coverage
+        .supported_languages
+        .iter()
+        .any(|language| language == "python"));
+
+    let index = repo.index().unwrap();
+    let request = ContextRequest {
+        task: "retry".into(),
+        revision: Some(RevisionSpec::Worktree),
+        ..ContextRequest::default()
+    };
+    let response = repo.context(&index, &request).unwrap();
+    assert!(response
+        .coverage
+        .notes
+        .iter()
+        .any(|note| note.contains("not scanned for conditions")));
+    assert!(response.evidence.unknown >= 1);
+}

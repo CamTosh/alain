@@ -115,7 +115,9 @@ Given an index, task, optional revision and optional diff:
 
 1. Resolve the revision (or use the task/diff only).
 2. If a git revision is present, run cdiff and project semantic changes into
-   candidate declarations. If a raw diff is present, parse hunks and label the
+   candidate declarations. cdiff's additive condition deltas are projected into
+   the changed summary too; they are not declarations and do not become context
+   items in this revision. If a raw diff is present, parse hunks and label the
    evidence as lexical.
 3. Add changed declarations (score 1000), raw-diff overlaps (900), changed
    files without declarations (700), and consumer/test candidates. Changed

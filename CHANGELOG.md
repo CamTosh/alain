@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Consume cdiff/sd-* 0.3.3 condition nodes. `changed` and the context summary
+  now expose `conditions` (add/remove/modify/move), `condition_count` and
+  `condition_coverage` with branch paths, old/new expressions, enclosing
+  declarations, arms and protocol evidence labels. Add/remove/in-place changes
+  are `confirmed`, moves are `inferred`, ambiguous identities and degraded
+  parses are `unknown`. Unsupported languages are counted explicitly.
+- Added Alain condition tests and five condition adversarial gates (14–18):
+  identical conditions in different branches, insertion above, moves,
+  ambiguous candidates and unsupported-language coverage. The canary gained only
+  `condition_count: 0` and condition coverage; its item ranking is unchanged.
+- Added the condition layer to cdiff/sd-* 0.3.3: TypeScript/JavaScript/TSX
+  extraction, control-node matching, `control_changes`, `control_coverage`,
+  JSON/TOON/text rendering and `schema_version` 1.5. The released crates are
+  `sd-core`, `sd-lang`, `sd-git`, `sd-engine` and `sd-format` 0.3.3.
+
 - `changed` now exposes cdiff's semantic detail instead of dropping it:
   `aspects`, `signature_before`/`signature_after`, cdiff `match_evidence`
   tokens, bounded `hunks` (old/new line ranges, removed/added lines, truncated),
@@ -10,9 +25,8 @@
   `confidence` remains cdiff's match confidence, not protocol evidence.
 - Added semantic-detail tests for field type changes, field add/remove/rename,
   a runtime condition change inside a function, and the honest enum-variant
-  limitation (cdiff 0.3.2 reports the enclosing enum only). Added adversarial
-  gate 13: two identical conditions are not merged into a condition entity and
-  no condition identity is claimed.
+  limitation (cdiff reports the enclosing enum only). Added adversarial gate 13:
+  condition detail is additive and no condition symbol is fabricated.
 - Added a four-level evidence model across the protocol: `confirmed`, `lexical`,
   `inferred` and `unknown`. Every relationship-bearing response carries an
   `evidence` summary and legend; context reasons have parallel `reason_evidence`;

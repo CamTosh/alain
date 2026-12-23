@@ -15,10 +15,10 @@ description = "Local index, git history, memory evidence and context packing for
 anyhow.workspace = true
 bincode.workspace = true
 blake3.workspace = true
-sd-core = "0.3.2"
-sd-engine = "0.3.2"
-sd-git = "0.3.2"
-sd-lang = "0.3.2"
+sd-core = "0.3.3"
+sd-engine = "0.3.3"
+sd-git = "0.3.3"
+sd-lang = "0.3.3"
 globset.workspace = true
 alain-core = { version = "0.1.0", path = "../alain-core" }
 rayon.workspace = true

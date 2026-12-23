@@ -949,6 +949,68 @@ pub struct ChangedHunk {
     pub truncated: bool,
 }
 
+/// A source range for a condition location, with columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionRange {
+    pub start_line: u32,
+    pub start_column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+/// One side of a runtime condition change.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConditionLocation {
+    pub file: String,
+    pub id: String,
+    pub condition_kind: String,
+    pub expression: String,
+    /// Hexadecimal token hash of the expression.
+    pub expression_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    pub range: ConditionRange,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branch_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// One runtime condition delta reported by cdiff.
+///
+/// `confidence` is cdiff's match confidence, not protocol evidence strength.
+/// `evidence` is the protocol label: a parser fact is `confirmed`, a move is
+/// `inferred`, and an ambiguous or degraded-parse identity is `unknown`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChangedConditionSummary {
+    pub id: String,
+    pub change: String,
+    pub condition_kind: String,
+    pub language: String,
+    pub expression: String,
+    pub old: Option<ConditionLocation>,
+    pub new: Option<ConditionLocation>,
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_evidence: Vec<String>,
+    pub ambiguous: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambiguous_reason: Option<String>,
+    pub evidence: EvidenceStrength,
+}
+
+/// Condition-extraction coverage from cdiff.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ConditionCoverage {
+    pub supported_languages: Vec<String>,
+    pub nodes_old: usize,
+    pub nodes_new: usize,
+    /// Changed parsed files in a language with no condition extractor.
+    pub files_unsupported: usize,
+}
+
 /// The changed view attached to every context response.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChangedSummary {
@@ -958,10 +1020,21 @@ pub struct ChangedSummary {
     pub source: String,
     pub file_count: usize,
     pub symbol_count: usize,
+    /// Exact condition delta count before any list cap.
+    #[serde(default)]
+    pub condition_count: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChangedFileSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<ChangedSymbolSummary>,
+    /// Bounded runtime condition deltas. Empty when none were reported, omitted
+    /// by cdiff, or the language has no condition extractor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<ChangedConditionSummary>,
+    /// Present for cdiff-backed comparisons. `None` for lexical raw diffs that
+    /// did not attempt semantic condition extraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_coverage: Option<ConditionCoverage>,
     pub by_type: BTreeMap<String, usize>,
     pub lists_truncated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -975,8 +1048,11 @@ impl Default for ChangedSummary {
             source: "none".to_string(),
             file_count: 0,
             symbol_count: 0,
+            condition_count: 0,
             files: Vec::new(),
             symbols: Vec::new(),
+            conditions: Vec::new(),
+            condition_coverage: None,
             by_type: BTreeMap::new(),
             lists_truncated: false,
             warnings: Vec::new(),

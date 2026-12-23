@@ -44,6 +44,11 @@ resolved declaration.
 - After editing files, call the MCP `refresh` tool (or `alain index`) before the
   next context call. If `alain watch` is running it incrementally updates the
   index file, and the MCP server reloads it on the next call.
+- `changed` and the context summary carry an additive `conditions` layer with
+  old/new expressions, branch paths and `condition_coverage`. Condition
+  extraction is TypeScript/JavaScript/TSX-only; read
+  `condition_coverage.files_unsupported` and never treat an empty list as proof
+  that no condition changed.
 - For prior art, use `alain history search "<terms>"` after a history index has
   been built. `alain history index --fetch-prs` is the explicit network opt-in.
 - For rationale and ownership, use `alain why <path|symbol>` and

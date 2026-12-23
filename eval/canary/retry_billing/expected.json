@@ -4,6 +4,17 @@
     "by_type": {
       "modify": 1
     },
+    "condition_count": 0,
+    "condition_coverage": {
+      "files_unsupported": 0,
+      "nodes_new": 0,
+      "nodes_old": 0,
+      "supported_languages": [
+        "typescript",
+        "javascript",
+        "tsx"
+      ]
+    },
     "file_count": 1,
     "files": [
       {

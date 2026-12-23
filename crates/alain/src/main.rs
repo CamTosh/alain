@@ -1327,6 +1327,71 @@ pub(crate) fn render_changed(summary: &ChangedSummary) -> String {
             let _ = writeln!(out, "      more hunks omitted");
         }
     }
+    for condition in &summary.conditions {
+        let _ = writeln!(
+            out,
+            "cond  {}  {}  {}  (match confidence {:.2}, {})",
+            condition.change,
+            condition.condition_kind,
+            condition.expression,
+            condition.confidence,
+            condition.evidence.as_str()
+        );
+        if let Some(old) = &condition.old {
+            let branch = if old.branch_path.is_empty() {
+                String::new()
+            } else {
+                format!("  branch {}", old.branch_path.join("/"))
+            };
+            let label = old
+                .label
+                .as_deref()
+                .map(|label| format!("  label {label}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "      old {}:{}  {}{}{}",
+                old.file, old.range.start_line, old.expression, branch, label
+            );
+        }
+        if let Some(new) = &condition.new {
+            let branch = if new.branch_path.is_empty() {
+                String::new()
+            } else {
+                format!("  branch {}", new.branch_path.join("/"))
+            };
+            let label = new
+                .label
+                .as_deref()
+                .map(|label| format!("  label {label}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "      new {}:{}  {}{}{}",
+                new.file, new.range.start_line, new.expression, branch, label
+            );
+        }
+        if !condition.match_evidence.is_empty() {
+            let _ = writeln!(
+                out,
+                "      match evidence: {}",
+                condition.match_evidence.join(", ")
+            );
+        }
+        if condition.ambiguous {
+            let reason = condition.ambiguous_reason.as_deref().unwrap_or("ambiguous");
+            let _ = writeln!(out, "      ambiguous: {reason}");
+        }
+    }
+    if let Some(coverage) = &summary.condition_coverage {
+        if coverage.files_unsupported > 0 {
+            let _ = writeln!(
+                out,
+                "condition coverage: {} changed parsed file(s) in languages without a condition extractor",
+                coverage.files_unsupported
+            );
+        }
+    }
     if summary.lists_truncated {
         let _ = writeln!(out, "lists truncated; counts are exact.");
     }

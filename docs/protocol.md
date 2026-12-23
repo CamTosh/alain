@@ -96,16 +96,21 @@ The four levels are deliberately distinct:
 
 Per-item labels: `DefinitionView.evidence`,
 `RefView.evidence`, `ImpactFile.evidence`, `ContextItem.reason_evidence`
-(parallel to `reasons`), `WhyCommit.evidence`, `WhyPullRequest.evidence`,
-`CodeOwnerMatch.evidence`, `AuthorSummary.evidence` and
-`HistoryDiscussion.evidence`. `unknown` counts also include skipped/degraded
+(parallel to `reasons`), `ChangedConditionSummary.evidence`,
+`WhyCommit.evidence`, `WhyPullRequest.evidence`, `CodeOwnerMatch.evidence`,
+`AuthorSummary.evidence` and `HistoryDiscussion.evidence`. `unknown` counts also include skipped/degraded
 files where the response reports them. The four strength labels are additive to
 the v1 response fields; consumers should preserve them.
 
-`ChangedSymbolSummary.confidence` and `ChangedSymbolSummary.match_evidence` are
-cdiff matcher output, not protocol evidence strengths. `confidence` is a match
-confidence (0–1); `match_evidence` is a list of cdiff evidence tokens. A high
-match confidence never upgrades an evidence label.
+`ChangedSymbolSummary.confidence`, `ChangedSymbolSummary.match_evidence`,
+`ChangedConditionSummary.confidence` and `ChangedConditionSummary.match_evidence`
+are cdiff matcher output, not protocol evidence strengths. `confidence` is a
+match confidence (0–1); `match_evidence` is a list of cdiff evidence tokens. A
+high match confidence never upgrades an evidence label.
+
+Condition deltas carry a protocol evidence label of their own: add/remove and an
+in-place expression change are `confirmed` parser facts; a cross-scope move is
+`inferred`; an ambiguous identity or a degraded parse is `unknown`.
 
 Evidence and relevance are independent dimensions. `score`, rank order, limits
 and reference counts are relevance. Evidence strength is reliability. The engine
@@ -204,8 +209,8 @@ may merge same-named declarations. `counts` excludes declaration occurrences;
 
 Revision selectors; default `HEAD..worktree`. Returns `ChangedSummary` (the same
 object embedded in `context`): revision, source, file count, symbol count,
-bounded file/symbol lists, by-type counts, truncation flag, warnings. Semantic
-source is cdiff. The file list is the full git changed-file set (modified files
+condition count, bounded file/symbol/condition lists, by-type counts, truncation
+flag, warnings. Semantic source is cdiff. The file list is the full git changed-file set (modified files
 included, with old/new paths for renames and moves); semantic changes may cover
 fewer files.
 
@@ -234,16 +239,46 @@ change appears as `field modify` with `signature` before/after.
 `signature_before`/`signature_after` are the parser's text; they are not a
 compiler type check.
 
-Condition ambiguity is explicit: cdiff 0.3.2 reports a runtime condition change
-as the enclosing function/type `modify` with an `aspects: ["body"]` hunk. There
-is no condition symbol, identity or branch path, so two identical conditions in
-different branches are not merged and Alain does not claim which condition
-changed. Enum variant changes are likewise reported only as the enclosing enum
-`modify` with a hunk; the variant is not a separate symbol.
+Condition changes are now an additive second layer. cdiff 0.3.3 extracts
+runtime conditions for TypeScript/JavaScript/TSX (and reports other languages as
+unsupported), and Alain projects them into `ChangedSummary.conditions`:
+
+- `condition_count` is the exact delta count before the list cap;
+- each `ChangedConditionSummary` has `id`, `change` (`add`/`remove`/`modify`/
+  `move`), `condition_kind` (`if`, `guard`, `switch`, `switch_arm`, `loop`,
+  `ternary`, ...), `language`, `expression`, old/new `ConditionLocation`
+  (expression, token hash, enclosing declaration/container, source range,
+  branch path, arm label), cdiff match `confidence`, `match_evidence`,
+  `ambiguous`, optional `ambiguous_reason` and the protocol `evidence` label;
+- `condition_coverage` has `supported_languages`, `nodes_old`, `nodes_new` and
+  `files_unsupported`. It is present for cdiff-backed comparisons and absent for
+  raw lexical diffs that did not attempt semantic condition extraction.
+
+Identity policy: conditions are grouped by file, enclosing declaration,
+container, branch path and kind family; unchanged expressions anchor the group;
+in-place expression changes are `modify`; unique same-expression moves are
+`move`; duplicate gaps and multiple move candidates are explicit `ambiguous`
+remove/add with `unknown` evidence; a moved-and-changed condition is remove +
+add. Two identical conditions in different branches have different branch paths
+and are not merged. Inserting a condition above distinct conditions does not
+relabel later ones. An `if` without an `else` whose then-body is one
+`return`/`throw`/`continue`/`break` is classified as `guard` (a syntactic
+classification, not a semantic claim).
+
+When a changed parsed file is in a language without a condition extractor,
+`condition_coverage.files_unsupported` counts it, the context coverage notes say
+the file was not scanned for conditions, and evidence counts it as unknown. An
+empty `conditions` list is therefore not proof that no condition changed.
+Unsupported languages are explicit unknown coverage, not a silent omission.
+
+Condition symbols are not fabricated in `symbols`. The enclosing function/type
+may still appear as a symbol `modify` with its own aspects and hunk. Enum variant
+changes remain reported only as the enclosing enum `modify` with a hunk; the
+variant is not a separate symbol.
 
 Hunks are bounded, not a complete patch. The `changed` lists are also bounded
-(`files`, `symbols`); `file_count` and `symbol_count` stay exact and
-`lists_truncated` says when a list was clipped.
+(`files`, `symbols`, `conditions`); `file_count`, `symbol_count` and
+`condition_count` stay exact and `lists_truncated` says when a list was clipped.
 
 ## `impact`
 

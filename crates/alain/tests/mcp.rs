@@ -335,6 +335,20 @@ fn cli_and_mcp_changed_return_the_same_structured_detail() {
         .iter()
         .any(|line| line.as_str().unwrap().contains("amount > 50")));
 
+    assert_eq!(cli_json["condition_count"], 1);
+    let condition = &cli_json["conditions"][0];
+    assert_eq!(condition["change"], "modify");
+    assert_eq!(condition["condition_kind"], "guard");
+    assert_eq!(condition["old"]["expression"], "amount > 100");
+    assert_eq!(condition["new"]["expression"], "amount > 50");
+    assert_eq!(condition["evidence"], "confirmed");
+    assert!(condition["match_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|token| token == "expression_changed"));
+    assert_eq!(cli_json["condition_coverage"]["files_unsupported"], 0);
+
     let text = Command::new(env!("CARGO_BIN_EXE_alain"))
         .args(["changed", "--repo"])
         .arg(root)
@@ -349,6 +363,19 @@ fn cli_and_mcp_changed_return_the_same_structured_detail() {
     assert!(text.contains("hunk old"), "{text}");
     assert!(text.contains("amount > 100"), "{text}");
     assert!(text.contains("amount > 50"), "{text}");
+    assert!(text.contains("cond  modify"), "{text}");
+
+    let toon = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["changed", "--repo"])
+        .arg(root)
+        .args(["--format", "toon"])
+        .output()
+        .expect("alain changed toon");
+    assert!(toon.status.success());
+    let toon = String::from_utf8(toon.stdout).unwrap();
+    assert!(toon.contains("condition_count"), "{toon}");
+    assert!(toon.contains("conditions"), "{toon}");
+    assert!(toon.contains("amount > 50"), "{toon}");
 
     let _ = child.kill();
     let _ = child.wait();
