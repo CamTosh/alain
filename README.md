@@ -121,6 +121,7 @@ work on every data command.
 | `alain index [--full]` | Build the tree index and optional full history. |
 | `alain watch` | Watch the worktree and incrementally refresh the tree index. |
 | `alain why <path\|symbol>` | Why this code exists: commits, PRs, owners. |
+| `alain when <condition\|field> --path <file>` | Condition/field history: introductions, later changes, PRs. |
 | `alain owners <path>` | CODEOWNERS and historical authors. |
 | `alain context <task>` | Ranked, budgeted context with reasons and coverage. |
 | `alain changed` | Semantic changes for a revision, range, branch or PR. |
@@ -146,6 +147,13 @@ work on every data command.
 - `alain watch` incrementally reparses changed files and rebuilds the reference
   table for correctness. Run it alongside the MCP server; the server reloads an
   updated index file, or call `refresh` without a watcher.
+- `when` reads the history index and an incremental local semantic cache
+  (`.alain/semantics.json`). It follows condition ids and field/declaration
+  identities, reports introductions and later changes, and marks ambiguous
+  identities, unsupported condition languages and missing metadata as unknown.
+  Merge commits are skipped semantically so merged changes are attributed to
+  the branch commit once. `--path` indexes one file's history; `--all` indexes
+  the rest; the default does neither.
 - PR metadata, descriptions and review comments come from local refs, commit
   subjects and the optional history index. `--fetch-prs` is the explicit GitHub
   sync.

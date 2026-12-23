@@ -51,6 +51,12 @@ resolved declaration.
   that no condition changed.
 - For prior art, use `alain history search "<terms>"` after a history index has
   been built. `alain history index --fetch-prs` is the explicit network opt-in.
+- For condition/field evolution, build the history index and use
+  `alain when "<expression>" --path <file>` (or the MCP `when` tool). It reports
+  introductions, later changes, commits, PR links and coverage. Without `path`
+  only cached semantic commits are searched; `--all` indexes the rest. Merge
+  commits are skipped semantically; ambiguous identities and unsupported
+  condition languages are explicit unknown/coverage, not guesses.
 - For rationale and ownership, use `alain why <path|symbol>` and
   `alain owners <path>`. History is file/path-level; owners are CODEOWNERS plus
   historical git authors, not a current team roster. Report their coverage.

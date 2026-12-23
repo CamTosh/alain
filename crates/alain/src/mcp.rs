@@ -16,7 +16,8 @@ use serde_json::{json, Map, Value};
 use crate::{
     render_changed, render_context, render_explain, render_history_search, render_history_summary,
     render_impact, render_index_summary, render_owners, render_refs, render_search,
-    render_structured, render_why, revision_from_parts, revision_property_map, OutputFormat,
+    render_structured, render_when, render_why, revision_from_parts, revision_property_map,
+    OutputFormat,
 };
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -216,6 +217,7 @@ fn call_tool(server: &mut Server, name: &str, arguments: &Value) -> Value {
         "impact" => tool_impact(server, arguments, format),
         "explain" => tool_explain(server, arguments, format),
         "why" => tool_why(server, arguments, format),
+        "when" => tool_when(server, arguments, format),
         "owners" => tool_owners(server, arguments, format),
         "status" => tool_status(server, arguments, format),
         "refresh" => tool_refresh(server, arguments, format),
@@ -362,6 +364,16 @@ fn tool_why(server: &mut Server, arguments: &Value, format: OutputFormat) -> Res
         let response = repo.why(index, &target, limit)?;
         tool_result(format, &response, || render_why(&response))
     })
+}
+
+fn tool_when(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
+    let query = opt_str(arguments, "query")?
+        .ok_or_else(|| anyhow!("`query` is required"))?
+        .to_string();
+    let path = opt_str(arguments, "path")?.map(str::to_string);
+    let limit = opt_usize(arguments, "limit")?.unwrap_or(100);
+    let response = server.repo.when(&query, path.as_deref(), limit, false)?;
+    tool_result(format, &response, || render_when(&response))
 }
 
 fn tool_owners(server: &mut Server, arguments: &Value, format: OutputFormat) -> Result<Value> {
@@ -537,6 +549,22 @@ fn tools() -> Vec<Value> {
         }),
         format_props(),
     );
+    let when = tool_with_properties(
+        json!({
+            "name": "when",
+            "description": "When did a condition or field change? Reads the local history index and an incremental semantic cache of cdiff condition/declaration deltas. With path, missing deltas for commits touching that file are computed. Without path, only cached commits are searched. Returns introductions, later changes with expressions/hunks, commits, authors, PR links, ownership and coverage; missing identity or metadata is unknown.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Condition expression or declaration/field name."},
+                    "path": {"type": "string", "description": "File whose condition/field history should be followed."},
+                    "limit": {"type": "integer", "minimum": 0, "default": 100, "description": "Maximum events; 0 means unlimited."}
+                },
+                "required": ["query"]
+            }
+        }),
+        format_props(),
+    );
     let why = tool_with_properties(
         json!({
             "name": "why",
@@ -590,6 +618,7 @@ fn tools() -> Vec<Value> {
         impact,
         explain,
         why,
+        when,
         owners,
         history_status,
         history_search,

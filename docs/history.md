@@ -2,7 +2,8 @@
 
 `alain history index` builds an optional index of the project's complete commit
 and pull-request history. It does not replace the current-tree index used by
-`context`; semantic change detection remains on demand through cdiff.
+`context`. Semantic condition/field history is an additive, incremental cache
+built on demand by `alain when` (see below).
 
 ```bash
 # one command: current tree + full history + inferred PRs (local)
@@ -17,6 +18,10 @@ alain history index --fetch-prs
 alain history status
 alain history search "watch sources"
 alain history search "src/db.ts" --limit 10 --format toon
+
+# condition/field history (requires the history index)
+alain when "amount > 100" --path src/retry.ts
+alain when "retries" --path src/data.rs --format json
 ```
 
 `alain index --full` builds both the current-tree index and the history index;
@@ -129,6 +134,42 @@ and 1,083 squash-style subjects yielded 20,342 unique PR numbers, about 87% of
 the 23,320 PRs reported by GitHub. The 157k-commit local history build then took
 11.8 s of engine time on ten threads.
 
+## Semantic history and `when`
+
+`alain when <query>` reads the history index and an incremental semantic cache
+at `.alain/semantics.json`, built per commit with cdiff. The cache stores bounded
+deltas of changed declarations, fields and conditions (at most 100 declarations
+and 100 conditions per commit, with exact counts and a truncation flag), not a
+complete graph per commit. It is built only for the commits a query needs, so a
+path-scoped query on a large history does not parse the whole repository.
+
+- `--path FILE` follows that file's history, its rename aliases and a bounded set
+  of cross-file move sources. Missing commits are semantically diffed and saved
+  incrementally; a warm query processes no commits.
+- Without `--path`, the query searches only commits already in the cache.
+  `--all` explicitly indexes every commit in the history index and can be slow.
+- A history index is required. If it is missing, `when` returns an actionable
+  error.
+- A semantic cache that is unreadable or from an old format is reported as
+  rebuilt, not silently treated as current. A commit that cannot be compared is
+  recorded as `unavailable`; a merge commit is recorded as `merge_skipped` and
+  its changes are attributed to the commits it merges.
+- Condition chains follow cdiff condition ids; field/declaration chains follow
+  path and qualified name. Introductions, later changes, moves, renames and
+  removals are reported in history order. Same-text conditions in different
+  branches are distinct chains. Ambiguous identities and multiple matching
+  histories are explicit (`unknown` evidence or a coverage note), not merged.
+- Each event carries commit author/date/subject, an optional PR with description
+  and bounded review/conversation comments when available, bounded hunks, and
+  the protocol evidence label. PR links inferred from subjects are `inferred`;
+  GitHub metadata is `confirmed`; missing PRs or missing introductions are
+  reported as missing/unknown.
+- Condition extraction is TypeScript/JavaScript/TSX-only in this revision. The
+  symbol/field layer follows cdiff's supported languages.
+  `coverage.condition_files_unsupported` makes the condition gap explicit.
+- `when` is available as the MCP tool `when`; without `path` it does not index
+  new commits. Use the CLI `--path` or `--all` for explicit indexing.
+
 ## Search
 
 `alain history search QUERY` is case-insensitive and matches across:
@@ -152,5 +193,7 @@ controls the worker pool.
 
 The index is local at `.alain/history.bin` and is ignored via `.git/info/exclude`
 (and `.gitignore` after `alain init`). It contains commit and PR metadata and
-file paths, not file contents. `--fetch-prs` is the only history mode that uses
-network access.
+file paths, not file contents. The additive semantic cache is
+`.alain/semantics.json`; it contains changed expressions and bounded changed-line
+hunks, so it can contain snippets of source. Both are local. `--fetch-prs` is
+the only history mode that uses network access; `when` never fetches.

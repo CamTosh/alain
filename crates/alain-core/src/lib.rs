@@ -8,10 +8,12 @@ pub mod history;
 pub mod memory;
 pub mod model;
 pub mod project;
+pub mod semantic;
 pub mod text;
 
 pub use history::*;
 pub use memory::*;
 pub use model::*;
 pub use project::*;
+pub use semantic::*;
 pub use text::{estimate_tokens, split_terms, task_terms, truncate_lines};

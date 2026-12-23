@@ -32,3 +32,14 @@ The table also encodes a product rule: relevance and evidence are independent.
 A lexical call site can be ranked first; an inferred task match can be highly
 relevant; a confirmed definition can have no known usage. The ranking score is
 never evidence, and evidence never changes because an item scores well.
+| 19 | Two same-text conditions in a history | They are two condition histories, not one merged timeline | `identical_conditions_in_different_branches_are_two_histories` |
+| 20 | A condition inserted above others | Later conditions keep their history; the inserted condition gets its own introduction | `inserting_a_condition_above_does_not_relabel_later_history` |
+| 21 | A condition moved between functions | The chain survives and the move is `inferred` | `a_moved_condition_keeps_its_history_and_is_inferred` |
+| 22 | A merge commit | It is skipped semantically; the branch commit owns the change once | `merge_commits_are_not_semantically_counted_twice` |
+| 23 | No history index | `when` returns an actionable error, not an invented answer | `no_history_index_is_an_actionable_error` |
+| 24 | An unreadable/old semantic cache | It is reported as rebuilt and not silently treated as current | `an_unreadable_semantic_cache_is_reported_and_rebuilt` |
+| 25 | No PR metadata | The PR link is absent and coverage says so | `missing_pr_metadata_is_unknown_not_invented` |
+| 26 | Conditions in an unsupported language | Condition coverage is explicitly unsupported; symbol history still works | `unsupported_condition_languages_are_explicit_unknown_coverage` |
+| 27 | A squash-style commit | It is compared by tree content and links an inferred PR | `a_squash_style_commit_links_an_inferred_pull_request` |
+| 28 | Field add, type change and rename | One field chain links all three; introduction is the add | `field_history_follows_add_type_change_and_rename` |
+| 29 | No path without `--all` | Only cached commits are searched; coverage states the partial scope | `no_path_only_searches_the_cache_unless_all_is_requested` |

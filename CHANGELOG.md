@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Added `alain when <condition|field>` and the MCP `when` tool: an incremental
+  semantic history cache (`.alain/semantics.json`) records bounded per-commit
+  declaration, field and condition deltas from cdiff. Path queries index only
+  commits touching that file, its rename aliases and bounded cross-file move
+  sources; warm queries process no commits. The cache reports rebuild,
+  unavailable-commit, merge-skip and unsupported-condition-language coverage
+  instead of treating absence as no change.
+- `when` reports introductions and every later add/remove/modify/rename/move
+  event with old/new expressions, enclosing declarations, branch paths, bounded
+  hunks, commit author/date/subject, PR descriptions and review/conversation
+  comments when available, ownership, and evidence labels. Condition chains
+  follow cdiff control ids; field/declaration chains follow path and qualified
+  name. Two same-text conditions in different branches remain separate
+  histories; missing introductions, PRs and ambiguous identities are unknown.
+- Merge commits are skipped semantically so merged changes are attributed to the
+  branch commit once; squash commits are ordinary commits. Semantic cache reads
+  are local and offline; `--fetch-prs` remains the only history network opt-in.
+- Added 12 `when` tests, adversarial gates 19–29, `alain when` to the protocol
+  and README, and measured scale/coverage on the large monorepo (see
+  [docs/benchmarks.md](docs/benchmarks.md) and [docs/history.md](docs/history.md)).
+- Added qualified names to changed symbols so field/member identity does not
+  collapse same-named members in one file. The canary changed only by those
+  two fields.
+
 - Consume cdiff/sd-* 0.3.3 condition nodes. `changed` and the context summary
   now expose `conditions` (add/remove/modify/move), `condition_count` and
   `condition_coverage` with branch paths, old/new expressions, enclosing

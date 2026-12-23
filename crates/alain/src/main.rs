@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use alain_core::{
     ChangedLineRange, ChangedSummary, ContextRequest, ContextResponse, ExplainResponse,
     HistorySearchResponse, HistorySummary, ImpactResponse, Index, IndexSummary, OwnersResponse,
-    ProjectIndexSummary, RefsResponse, RevisionSpec, SearchResponse, WhyResponse,
+    ProjectIndexSummary, RefsResponse, RevisionSpec, SearchResponse, WhenResponse, WhyResponse,
 };
 use alain_engine::{ProgressEvent, ProgressSink, Repo};
 use anyhow::{anyhow, bail, Context, Result};
@@ -60,6 +60,8 @@ enum Command {
     Explain(SymbolArgs),
     /// Explain why a path or declaration exists, with commits, PRs and owners.
     Why(WhyArgs),
+    /// When did a condition or field change? Follows semantic condition/field deltas.
+    When(WhenArgs),
     /// Resolve CODEOWNERS and historical authors for a path.
     Owners(OwnersArgs),
     /// Show the persisted index summary.
@@ -305,6 +307,29 @@ struct OwnersArgs {
 }
 
 #[derive(Args)]
+struct WhenArgs {
+    /// Condition expression or declaration/field name.
+    query: String,
+    #[command(flatten)]
+    repo: RepoArgs,
+    /// File whose condition/field history is followed. Missing semantic deltas
+    /// are computed for commits touching this file.
+    #[arg(long)]
+    path: Option<String>,
+    /// Index every commit in the history index (can be slow on large histories).
+    #[arg(long)]
+    all: bool,
+    /// Maximum events returned; 0 means unlimited.
+    #[arg(long, default_value_t = 100)]
+    limit: usize,
+    /// Do not print progress or ETA lines to stderr.
+    #[arg(long)]
+    no_progress: bool,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+#[derive(Args)]
 struct WatchArgs {
     #[command(flatten)]
     repo: RepoArgs,
@@ -439,6 +464,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Impact(args) => run_impact(args),
         Command::Explain(args) => run_explain(args),
         Command::Why(args) => run_why(args),
+        Command::When(args) => run_when(args),
         Command::Owners(args) => run_owners(args),
         Command::Status(args) => run_status(args),
         Command::Bench(args) => run_bench(args),
@@ -529,6 +555,7 @@ struct ProgressState {
     tree: Option<PhaseProgress>,
     references: Option<PhaseProgress>,
     commits: Option<PhaseProgress>,
+    semantic_commits: Option<PhaseProgress>,
 }
 
 struct ProgressPrinter {
@@ -702,6 +729,22 @@ impl ProgressSink for ProgressPrinter {
                     .commits
                     .get_or_insert_with(|| PhaseProgress::new(total, true));
                 self.print_phase(self.history_step, "commits", phase, done);
+            }
+            ProgressEvent::SemanticCommitsFound { count } => {
+                state.semantic_commits = Some(PhaseProgress::new(count, true));
+                if let Some(step) = self.history_step {
+                    eprintln!(
+                        "{} semantic commits to index: {}",
+                        self.step(step),
+                        format_number(count)
+                    );
+                }
+            }
+            ProgressEvent::SemanticCommitsProcessed { done, total } => {
+                let phase = state
+                    .semantic_commits
+                    .get_or_insert_with(|| PhaseProgress::new(total, true));
+                self.print_phase(self.history_step, "semantic commits", phase, done);
             }
         }
     }
@@ -1499,6 +1542,21 @@ fn run_why(args: WhyArgs) -> Result<()> {
     emit(format, &response, &render_why(&response))
 }
 
+fn run_when(args: WhenArgs) -> Result<()> {
+    let format = args.output.resolve()?;
+    let repo = Repo::open(&args.repo.repo)?;
+    let show_progress = !args.no_progress;
+    let printer = ProgressPrinter::new(1, None, Some(1));
+    let response = repo.when_with_progress(
+        &args.query,
+        args.path.as_deref(),
+        args.limit,
+        args.all,
+        if show_progress { Some(&printer) } else { None },
+    )?;
+    emit(format, &response, &render_when(&response))
+}
+
 fn run_owners(args: OwnersArgs) -> Result<()> {
     let format = args.output.resolve()?;
     let repo = Repo::open(&args.repo.repo)?;
@@ -1539,6 +1597,191 @@ pub(crate) fn render_owners(response: &OwnersResponse) -> String {
 }
 
 /// Human-readable memory evidence, shared by the CLI and MCP.
+pub(crate) fn render_when(response: &WhenResponse) -> String {
+    let mut out = String::new();
+    let path = response
+        .path
+        .as_deref()
+        .map(|path| format!(" · {path}"))
+        .unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "when \"{}\" · {}{} · match {} · {} introduction(s) · {} event(s)",
+        response.query,
+        response.kind,
+        path,
+        response.match_mode,
+        response.introductions.len(),
+        response.events.len()
+    );
+    if response.paths.len() > 1 {
+        let _ = writeln!(out, "paths  {}", response.paths.join(", "));
+    }
+    let _ = writeln!(out, "evidence {}", evidence_text(&response.evidence));
+    if response.events.is_empty() {
+        let _ = writeln!(out, "no matching condition or symbol history.");
+    }
+    for event in &response.events {
+        let _ = writeln!(
+            out,
+            "commit {}  {}  {}  {}",
+            event.commit.short, event.commit.date, event.commit.author_name, event.commit.subject
+        );
+        let what = if event.entity == "condition" {
+            let kind = event.condition_kind.as_deref().unwrap_or("condition");
+            match event.change.as_str() {
+                "add" => format!(
+                    "condition {kind} `{}`",
+                    event.new_expression.as_deref().unwrap_or("")
+                ),
+                "remove" => format!(
+                    "condition {kind} `{}`",
+                    event.old_expression.as_deref().unwrap_or("")
+                ),
+                "move" => format!(
+                    "condition {kind} `{}` moved",
+                    event.expression.as_deref().unwrap_or("")
+                ),
+                _ => format!(
+                    "condition {kind} `{}` -> `{}`",
+                    event.old_expression.as_deref().unwrap_or(""),
+                    event.new_expression.as_deref().unwrap_or("")
+                ),
+            }
+        } else {
+            let kind = event.symbol_kind.as_deref().unwrap_or("symbol");
+            let name = event
+                .qualified_name
+                .as_deref()
+                .or(event.name.as_deref())
+                .unwrap_or("");
+            format!("{kind} {name}")
+        };
+        let _ = writeln!(
+            out,
+            "       {}  {}  [{}]{}",
+            event.event,
+            what,
+            event.evidence.as_str(),
+            if event.introduced {
+                "  introduction"
+            } else {
+                ""
+            }
+        );
+        if event.old_path.is_some() || event.new_path.is_some() {
+            let old = event
+                .old_path
+                .as_deref()
+                .map(|path| {
+                    format!(
+                        "{path}:{}",
+                        event.old_range.map(|range| range.start_line).unwrap_or(0)
+                    )
+                })
+                .unwrap_or_default();
+            let new = event
+                .new_path
+                .as_deref()
+                .map(|path| {
+                    format!(
+                        "{path}:{}",
+                        event.new_range.map(|range| range.start_line).unwrap_or(0)
+                    )
+                })
+                .unwrap_or_default();
+            let _ = writeln!(out, "       path {old} -> {new}");
+        }
+        if !event.new_branch_path.is_empty() {
+            let _ = writeln!(out, "       branch {}", event.new_branch_path.join("/"));
+        }
+        if event.old_enclosing.is_some() || event.new_enclosing.is_some() {
+            let old = event.old_enclosing.as_deref().unwrap_or("");
+            let new = event.new_enclosing.as_deref().unwrap_or("");
+            let _ = writeln!(out, "       enclosing {old} -> {new}");
+        }
+        for hunk in &event.hunks {
+            let old = hunk
+                .old
+                .map(|range| format!("{}-{}", range.start_line, range.end_line))
+                .unwrap_or_default();
+            let new = hunk
+                .new
+                .map(|range| format!("{}-{}", range.start_line, range.end_line))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "       hunk old {old} new {new} ({})",
+                event.hunk_source
+            );
+            for line in &hunk.removed {
+                let _ = writeln!(out, "         -{line}");
+            }
+            for line in &hunk.added {
+                let _ = writeln!(out, "         +{line}");
+            }
+            if hunk.truncated {
+                let _ = writeln!(out, "         [hunk truncated]");
+            }
+        }
+        if event.ambiguous {
+            let _ = writeln!(
+                out,
+                "       ambiguous: {}",
+                event.ambiguous_reason.as_deref().unwrap_or("ambiguous")
+            );
+        }
+        if let Some(pr) = &event.pull_request {
+            let _ = writeln!(
+                out,
+                "       PR #{}  {}  {}",
+                pr.number,
+                pr.title.as_deref().unwrap_or("(title unknown)"),
+                pr.url.as_deref().unwrap_or("")
+            );
+            if let Some(body) = &pr.body {
+                for line in body.lines() {
+                    let _ = writeln!(out, "       {line}");
+                }
+                if pr.body_truncated {
+                    let _ = writeln!(out, "       [description truncated]");
+                }
+            }
+            for comment in &pr.discussions {
+                let location = match (&comment.path, comment.line) {
+                    (Some(path), Some(line)) => format!(" {path}:{line}"),
+                    (Some(path), None) => format!(" {path}"),
+                    _ => String::new(),
+                };
+                let _ = writeln!(
+                    out,
+                    "       {} {}{} [{}]",
+                    comment.kind,
+                    comment.author.as_deref().unwrap_or("unknown"),
+                    location,
+                    comment.evidence.as_str()
+                );
+                for line in comment.body.lines() {
+                    let _ = writeln!(out, "         {line}");
+                }
+                if comment.body_truncated {
+                    let _ = writeln!(out, "         [comment truncated]");
+                }
+            }
+            if pr.discussions_truncated {
+                let _ = writeln!(out, "       [discussions truncated]");
+            }
+        }
+    }
+    for owner in &response.owners {
+        let _ = writeln!(out, "owner  {}", owner.summary);
+    }
+    for note in &response.coverage.notes {
+        let _ = writeln!(out, "note   {note}");
+    }
+    out
+}
+
 pub(crate) fn render_why(response: &WhyResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "why {}", response.target);

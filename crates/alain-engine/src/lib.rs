@@ -13,6 +13,7 @@ mod memory;
 mod progress;
 mod query;
 mod refscan;
+mod semantic;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -23,12 +24,12 @@ use std::time::Instant;
 use alain_core::{
     ContextRequest, ContextResponse, ExplainResponse, HistoryIndex, HistorySearchResponse,
     HistorySummary, ImpactResponse, Index, IndexSummary, ProjectIndexSummary, RefsResponse,
-    RevisionSpec, SearchResponse,
+    RevisionSpec, SearchResponse, WhenResponse,
 };
 
 pub use config::{
     Config, ContextConfig, IndexConfig, CONFIG_FILE, HISTORY_FILE, INDEX_DIR, INDEX_FILE,
-    STATUS_FILE,
+    SEMANTIC_FILE, STATUS_FILE,
 };
 pub use context::changed;
 pub use progress::{ProgressEvent, ProgressSink};
@@ -205,6 +206,33 @@ impl Repo {
     pub fn history_search(&self, query: &str, limit: usize) -> Result<HistorySearchResponse> {
         let index = self.load_history_index()?;
         Ok(history::search(&index, query, limit))
+    }
+
+    /// Answer "when did this condition or field change?" from the local history
+    /// index and the incremental semantic cache.
+    pub fn when(
+        &self,
+        query: &str,
+        path: Option<&str>,
+        limit: usize,
+        build_all: bool,
+    ) -> Result<WhenResponse> {
+        self.when_with_progress(query, path, limit, build_all, None)
+    }
+
+    /// `when` with optional progress events for the semantic commit pass.
+    pub fn when_with_progress(
+        &self,
+        query: &str,
+        path: Option<&str>,
+        limit: usize,
+        build_all: bool,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<WhenResponse> {
+        let history = history::load(&self.root)?;
+        semantic::when(
+            &self.root, &history, query, path, limit, build_all, progress,
+        )
     }
 
     /// Build the current-tree index and the full history index in one call.

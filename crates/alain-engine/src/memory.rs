@@ -302,6 +302,56 @@ fn why_discussions(
     (discussions, truncated)
 }
 
+/// Attach the locally known PR for a commit subject. GitHub metadata is
+/// `confirmed`; a number parsed from a merge/squash subject is `inferred`.
+/// `paths` filters inline review comments to the resolved paths. Conversation
+/// comments are always included. `None` means "do not filter by path".
+pub(crate) fn pull_request_for_commit(
+    subject: &str,
+    prs: &BTreeMap<u64, &HistoryPullRequest>,
+    paths: Option<&BTreeSet<String>>,
+) -> Option<WhyPullRequest> {
+    let number = history::pr_number_from_subject(subject)?;
+    let Some(pr) = prs.get(&number) else {
+        return Some(WhyPullRequest {
+            number,
+            title: None,
+            url: None,
+            body: None,
+            body_truncated: false,
+            discussions: Vec::new(),
+            discussions_truncated: false,
+            evidence: EvidenceStrength::Inferred,
+            source: "subject".to_string(),
+        });
+    };
+    let (body, body_truncated) = truncate_body(pr.body.clone());
+    let (discussions, discussions_truncated) = match paths {
+        Some(paths) => why_discussions(pr, paths),
+        None => {
+            let truncated = pr.discussions_truncated || pr.discussions.len() > WHY_DISCUSSION_LIMIT;
+            let mut discussions = pr.discussions.clone();
+            discussions.truncate(WHY_DISCUSSION_LIMIT);
+            (discussions, truncated)
+        }
+    };
+    Some(WhyPullRequest {
+        number,
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        body,
+        body_truncated,
+        discussions,
+        discussions_truncated,
+        evidence: if pr.source == "github" {
+            EvidenceStrength::Confirmed
+        } else {
+            EvidenceStrength::Inferred
+        },
+        source: pr.source.clone(),
+    })
+}
+
 /// Explain why a path or declaration exists by returning git evidence for its
 /// file/path history, inferred PRs, and local ownership.
 pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<WhyResponse> {
@@ -353,42 +403,7 @@ pub fn why(index: &Index, root: &Path, target: &str, limit: usize) -> Result<Why
             let (body, truncated) = truncate_body(commit.body.take());
             commit.body = body;
             commit.body_truncated = truncated;
-            if let Some(number) = history::pr_number_from_subject(&commit.subject) {
-                commit.pull_request = prs
-                    .get(&number)
-                    .map(|pr| {
-                        let (body, body_truncated) = truncate_body(pr.body.clone());
-                        let (discussions, discussions_truncated) = why_discussions(pr, &paths);
-                        WhyPullRequest {
-                            number,
-                            title: pr.title.clone(),
-                            url: pr.url.clone(),
-                            body,
-                            body_truncated,
-                            discussions,
-                            discussions_truncated,
-                            evidence: if pr.source == "github" {
-                                EvidenceStrength::Confirmed
-                            } else {
-                                EvidenceStrength::Inferred
-                            },
-                            source: pr.source.clone(),
-                        }
-                    })
-                    .or_else(|| {
-                        Some(WhyPullRequest {
-                            number,
-                            title: None,
-                            url: None,
-                            body: None,
-                            body_truncated: false,
-                            discussions: Vec::new(),
-                            discussions_truncated: false,
-                            evidence: EvidenceStrength::Inferred,
-                            source: "subject".to_string(),
-                        })
-                    });
-            }
+            commit.pull_request = pull_request_for_commit(&commit.subject, &prs, Some(&paths));
         }
         commits.extend(path_commits);
         path_owners.push(owners(root, path)?);

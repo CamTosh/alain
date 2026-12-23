@@ -71,7 +71,9 @@
         ],
         "name": "retryPayment",
         "old_path": "src/retry.ts",
+        "old_qualified_name": "retryPayment",
         "path": "src/retry.ts",
+        "qualified_name": "retryPayment",
         "role": "source",
         "signature_after": "retryPayment(amount: number, attempts: number, currency: string)",
         "signature_before": "retryPayment(amount: number, attempts: number)"

@@ -6,7 +6,7 @@ has no ranking logic.
 
 ```text
 crates/alain-core     model, protocol types, token estimation, pure helpers
-crates/alain-engine   git, index, parsing, ranking, coverage, cdiff bridge
+crates/alain-engine   git, index, parsing, ranking, coverage, semantic history, cdiff bridge
 crates/alain          CLI, human rendering, MCP stdio server
 sd-core/sd-lang/sd-git/sd-engine  cdiff semantic crates from crates.io (MIT)
 ```
@@ -108,6 +108,20 @@ strengths. `unknown` is backed by the coverage ledger, not guessed.
 Evidence is not the ranking score. `score`, ordering and counts express
 relevance; evidence labels express how a relation is known. The two dimensions
 are never merged, so relevance can evolve without changing protocol reliability.
+
+## Semantic history
+
+`alain when` extends the optional history index with a local incremental cache
+at `.alain/semantics.json`. It stores bounded per-commit deltas (changed
+declarations, fields and conditions) produced by cdiff, keyed by commit id. A
+path query computes only missing commits touching that file, its rename aliases
+and a bounded set of cross-file move sources. Condition identity follows cdiff
+control ids; field/declaration identity follows path and qualified name. The
+query merges matching chains into an introduction plus later events, attaches
+commit/PR/ownership evidence and reports ambiguous identities, skipped merge
+commits, unavailable commits and unsupported condition languages explicitly.
+The cache is not a complete graph per commit and is never fetched from the
+network.
 
 ## Ranking and packing
 

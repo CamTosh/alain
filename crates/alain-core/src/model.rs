@@ -893,6 +893,12 @@ pub struct ChangedSymbolSummary {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
+    /// Parser qualified name on the new side, for field/member identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualified_name: Option<String>,
+    /// Parser qualified name on the old side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_qualified_name: Option<String>,
     pub confidence: f64,
     /// cdiff's semantic aspects for this change, for example `signature`,
     /// `body`, `metadata`, `branch` or `origin`.

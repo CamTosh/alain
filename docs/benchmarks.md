@@ -144,3 +144,29 @@ The tree/history overlap and the dedicated history pool matter here: with the
 history chunks competing for the same Rayon pool, the tree phase stretched to
 9.5 s and reported a misleading reference-scan ETA. Giving the history chunks
 their own pool brought the tree phase back to 2.6 s and the total to 11.8 s.
+
+## Semantic-history calibration
+
+The same 157,610-commit monorepo was used for the incremental `when` cache.
+Numbers below are anonymized aggregates; no project or file names are included.
+
+- history index rebuild: 157,610 commits across 2,982 refs; engine summary
+  10,512 ms, 17.73 s process wall (63.0 s user, 7.3 s sys), 348 MB
+  `.alain/history.bin`; 20,342 inferred PRs;
+- first path-scoped semantic query on a high-churn 5,437-line TypeScript file
+  with 384 direct commits: 69.08 s process wall (488.7 s user, 17.1 s sys);
+  893 commits semantically indexed after following 66 rename path aliases and
+  one cross-file move round, with 489 merge commits skipped and 229 changed
+  file occurrences in languages without condition extraction; the resulting
+  `.alain/semantics.json` was 7.1 MB; 5 condition events and 2 introductions
+  matched;
+- warm query for the same path: 5.58 s process wall, 0 commits processed;
+- cached no-path query: 4.25 s process wall, 893 of 157,610 history commits
+  searched and the partial scope stated in coverage.
+
+The warm cost is dominated by decoding the 348 MB history index; semantic
+history is incremental and does not reparse commits already in the cache. Merge
+commits are skipped semantically so a change from a merged branch is attributed
+to the branch commit once. Cross-file move expansion has a path/round cap and
+reports when it stops. These numbers are indexing and query cost only, not a
+token-savings claim.

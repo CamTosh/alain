@@ -37,9 +37,9 @@ tool accepts `format: "json"` (default), `"toon"` (token-efficient) or `"text"`
 }
 ```
 
-The server exposes twelve tools: `context`, `search`, `refs`, `changed`,
-`impact`, `explain`, `why`, `owners`, `history_status`, `history_search`,
-`status`, `refresh`.
+The server exposes thirteen tools: `context`, `search`, `refs`, `changed`,
+`impact`, `explain`, `why`, `when`, `owners`, `history_status`,
+`history_search`, `status`, `refresh`.
 
 ### CLI output
 
@@ -322,6 +322,84 @@ evidence, not a current team roster. PR descriptions and review comments are
 GitHub records, not independent proof of intent. Review approvals, issue
 trackers and ADRs are not included yet.
 
+## `when`
+
+`when` answers "when did this condition or field change, and why?" from the
+local history index plus an incremental semantic cache. It is local-only and
+deterministic for a fixed history/index snapshot.
+
+Request: `query` (required: condition expression or declaration/field name),
+`path` (optional file), `limit` (default 100, 0 means unlimited), `all`
+(CLI only; index every history commit instead of only cached commits), and
+`format`. With `path`, the command computes missing semantic deltas for commits
+touching that file, its rename aliases and a bounded set of cross-file move
+sources. Without `path`, it searches only commits already in the cache unless
+`--all` is passed. A history index is required; if it is missing the tool
+returns an actionable error to run `alain history index`.
+
+Response (`WhenResponse`):
+
+- `query`, `path`, `paths`: the request and the historical path aliases
+  considered (renames and move expansion);
+- `kind` (`condition`, `symbol`, `mixed`, `not_found`) and `match_mode`
+  (`exact`, `substring`, `none`): exact matches win over substring matches;
+- `introductions`: the earliest `add` event for each matched identity chain;
+- `events`: every event in the matched chains, in history order. Each event has
+  `event` (`introduced`/`changed`/`removed`), `change`
+  (`add`/`remove`/`modify`/`rename`/`move`), `entity`
+  (`condition`/`symbol`), condition/symbol kind, name/qualified name, old/new
+  expression, old/new path and enclosing declaration, branch paths, ranges,
+  bounded `hunks` plus `hunk_source`, `chain_id`, `introduced`, commit metadata
+  (`oid`, `short`, author, date, subject, bounded body, refs) and an optional
+  PR with description and bounded review/conversation comments;
+- `owners`: CODEOWNERS and historical authors for the current path when it
+  exists;
+- `evidence`: counts for the event and ownership labels;
+- `coverage` (`WhenCoverage`): whether the history/semantic cache was used,
+  whether it was rebuilt and saved, history/semantic/considered/processed
+  counts, unavailable commits, skipped merge commits, commits without PR
+  metadata, observed condition languages, unsupported condition files, event
+  limit/truncation and notes. Missing history index is an error; missing
+  semantic cache is built for the queried commits; a cache that exists but is
+  unreadable/old is reported as rebuilt, never silently current.
+
+Identity: condition chains follow cdiff condition ids through add/modify/move
+deltas; field and declaration chains follow path and qualified name through
+add/modify/rename/move deltas. A condition moved to another function/file keeps
+its chain; a moved-and-changed condition is remove + add. Two same-text
+conditions in different branches are separate chains and are not merged.
+Inserting a condition above distinct conditions does not relabel later ones.
+Ambiguous cdiff identities are `ambiguous` and their evidence is `unknown`; a
+missing introduction in the indexed history is counted as unknown coverage, not
+invented.
+
+Merge commits are recorded as `merge_skipped`: cdiff never diffs them against
+their first parent for `when`, so a change merged from a branch is attributed to
+the branch commit once. Squash commits are ordinary commits. Commits that cannot
+be compared are stored explicitly as unavailable and counted as unknown.
+
+Evidence: condition add/remove/in-place changes are `confirmed`; cross-scope
+condition moves are `inferred`; ambiguous condition identities and degraded
+parses are `unknown`; field/declaration changes are `confirmed`, moves are
+`inferred`, and ambiguous/degraded matches are `unknown`. PR metadata is
+`confirmed` only when it came from GitHub; subject-inferred PRs are `inferred`.
+Missing PRs, history/index, introduction or ownership are reported as missing or
+unknown, not invented.
+
+Condition extraction is TypeScript/JavaScript/TSX-only in this revision.
+`coverage.condition_files_unsupported` counts changed parsed file occurrences
+that were not scanned for conditions; `condition_languages` lists languages that
+were scanned. The symbol/field layer comes from cdiff and covers its supported
+languages. Event `hunks` are bounded: they are the overlapping enclosing-symbol
+hunks when available, otherwise a bounded expression hunk labelled
+`hunk_source: "expression"`.
+
+The semantic cache is local at `.alain/semantics.json`, keyed by commit id and
+built incrementally. Each record stores at most 100 changed declarations and 100
+changed conditions with exact counts, a truncation flag and any condition
+coverage; it stores deltas and bounded hunks, not a complete graph per commit.
+The cache can contain source snippets from those hunks.
+
 ## `history_status` and `history_search`
 
 These tools read the optional history index built by `alain history index`.
@@ -381,8 +459,10 @@ The response envelope and coverage object are outside the item budget.
 For a fixed index, task, revision, diff, include_tests and budget, `context`,
 `search`, `refs`, `impact` and `explain` responses are stable and contain no
 run timestamps. `why` and `owners` are deterministic for a fixed git/CODEOWNERS
-snapshot and request. Hash order is never emitted; all lists have an explicit
-sort.
+snapshot and request. `when` is deterministic for a fixed history index,
+semantic cache and request; building missing cache entries is deterministic for
+a fixed repository snapshot. Hash order is never emitted; all lists have an
+explicit sort.
 
 ## Conformance checklist for v1 (draft)
 
@@ -395,6 +475,7 @@ sort.
 - [x] deterministic JSON for a fixed index and request
 - [x] MCP stdio reference server
 - [x] history tools read the optional full-history index
+- [x] `when` reports condition/field history with explicit unknown/ambiguous coverage
 - [x] CLI JSON/TOON match protocol structs
 - [x] text, JSON and TOON encodings of the same response
 - [ ] HTTP/in-process bindings

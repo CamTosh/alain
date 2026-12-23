@@ -318,6 +318,14 @@ fn from_semantic(root: &Path, resolved: &ResolvedRevision) -> Result<ChangeConte
             change: change_type,
             path,
             old_path,
+            qualified_name: change
+                .new
+                .as_ref()
+                .map(|location| location.qualified_name.clone()),
+            old_qualified_name: change
+                .old
+                .as_ref()
+                .map(|location| location.qualified_name.clone()),
             confidence: change.confidence,
             aspects: aspects.clone(),
             signature_before,
@@ -513,6 +521,8 @@ fn from_diff(index: &Index, input: &str) -> ChangeContext {
                     change,
                     path,
                     old_path: None,
+                    qualified_name: Some(symbol.qualified_name.clone()),
+                    old_qualified_name: None,
                     confidence: 0.5,
                     aspects: Vec::new(),
                     signature_before: None,

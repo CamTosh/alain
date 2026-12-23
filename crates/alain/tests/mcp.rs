@@ -111,6 +111,7 @@ fn mcp_stdio_initializes_lists_tools_and_calls_search() {
         "impact",
         "explain",
         "why",
+        "when",
         "owners",
         "history_status",
         "history_search",
@@ -425,4 +426,124 @@ fn cli_formats_json_toon_and_text() {
     let shorthand: serde_json::Value =
         serde_json::from_str(&run(&["search", "retryPayment", "--json"])).unwrap();
     assert_eq!(shorthand["mode"], "exact");
+}
+
+#[test]
+fn mcp_when_reads_condition_history_and_matches_cli() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "when@example.test"]);
+    git(root, &["config", "user.name", "When Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/retry.ts"),
+        "export function retry(amount: number) {\n  if (amount > 1) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "base condition"]);
+    fs::write(
+        root.join("src/retry.ts"),
+        "export function retry(amount: number) {\n  if (amount > 2) {\n    return 1;\n  } else {\n    return 0;\n  }\n}\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "change condition"]);
+
+    let history = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["history", "index", "--repo"])
+        .arg(root)
+        .args(["--no-progress"])
+        .output()
+        .expect("alain history index");
+    assert!(
+        history.status.success(),
+        "history index failed: {}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+
+    // Warm the incremental semantic cache so CLI and MCP observe the same
+    // coverage/build metadata; the event content is what parity must preserve.
+    let warm = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["when", "amount > 2", "--repo"])
+        .arg(root)
+        .args([
+            "--path",
+            "src/retry.ts",
+            "--no-progress",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("alain when warmup");
+    assert!(
+        warm.status.success(),
+        "when warmup failed: {}",
+        String::from_utf8_lossy(&warm.stderr)
+    );
+
+    let cli = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["when", "amount > 2", "--repo"])
+        .arg(root)
+        .args([
+            "--path",
+            "src/retry.ts",
+            "--no-progress",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("alain when");
+    assert!(
+        cli.status.success(),
+        "when failed: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli_json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alain"))
+        .args(["mcp", "serve", "--repo"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |message: serde_json::Value| {
+        writeln!(stdin, "{}", serde_json::to_string(&message).unwrap()).unwrap();
+        stdin.flush().unwrap();
+    };
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+    }));
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "when", "arguments": {"query": "amount > 2", "path": "src/retry.ts", "limit": 100}}
+    }));
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    let mcp_json: serde_json::Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(cli_json, mcp_json);
+    assert_eq!(mcp_json["kind"], "condition");
+    assert_eq!(
+        mcp_json["introductions"][0]["commit"]["subject"],
+        "base condition"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

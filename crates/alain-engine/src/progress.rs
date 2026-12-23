@@ -26,6 +26,10 @@ pub enum ProgressEvent {
     CommitsFound { count: usize },
     /// This many commit records have been read and parsed.
     CommitsProcessed { done: usize, total: usize },
+    /// Semantic history processing is about to start for this many commits.
+    SemanticCommitsFound { count: usize },
+    /// This many commits have had semantic deltas computed.
+    SemanticCommitsProcessed { done: usize, total: usize },
 }
 
 /// Thread-safe receiver for progress events.

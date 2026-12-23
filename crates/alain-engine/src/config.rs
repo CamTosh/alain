@@ -11,6 +11,7 @@ pub const INDEX_DIR: &str = ".alain";
 pub const INDEX_FILE: &str = ".alain/index.bin";
 pub const STATUS_FILE: &str = ".alain/status.json";
 pub const HISTORY_FILE: &str = ".alain/history.bin";
+pub const SEMANTIC_FILE: &str = ".alain/semantics.json";
 
 pub const DEFAULT_CONFIG_TOML: &str = r#"# Alain configuration. Everything is local.
 #
