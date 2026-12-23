@@ -359,7 +359,9 @@ Response (`WhenResponse`):
   whether it was rebuilt and saved, history/semantic/considered/processed
   counts, unavailable commits, skipped merge commits, commits without PR
   metadata, shallow-history flag, observed condition languages, unsupported
-  condition files, event limit/truncation and notes. A shallow history marks
+  condition files, event limit/truncation, `truncated_commits_considered`
+  (considered commits whose cached lists hit the 100-condition/100-declaration
+  cap, with a note that events may be missing) and notes. A shallow history marks
   introduction evidence `unknown` at the shallow edge instead of claiming a
   certain introduction. Missing history index is an error; missing
   semantic cache is built for the queried commits; a cache that exists but is

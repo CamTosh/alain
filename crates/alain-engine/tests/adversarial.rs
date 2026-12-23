@@ -678,3 +678,38 @@ fn unsupported_language_conditions_are_explicit_unknown_coverage() {
         .any(|note| note.contains("not scanned for conditions")));
     assert!(response.evidence.unknown >= 1);
 }
+
+#[test]
+fn truncated_semantic_lists_are_explicit_in_when_coverage() {
+    let temp = init_repo();
+    let root = temp.path();
+    let mut old = String::from("export function many(v: number) {\n");
+    let mut new = String::from("export function many(v: number) {\n");
+    for i in 0..120 {
+        old.push_str(&format!("  if (v === {i}) {{ return {i}; }}\n"));
+        new.push_str(&format!("  if (v === {}) {{ return {i}; }}\n", i + 1000));
+    }
+    old.push_str("  return -1;\n}\n");
+    new.push_str("  return -1;\n}\n");
+    write(root, "src/many.ts", &old);
+    commit(root, "many conditions");
+    write(root, "src/many.ts", &new);
+    commit(root, "change many conditions");
+
+    let repo = Repo::open(root).unwrap();
+    repo.build_history_index(false).unwrap();
+    let response = repo
+        .when("v === 1000", Some("src/many.ts"), 0, false)
+        .unwrap();
+    assert_eq!(response.coverage.commits_processed, 2);
+    assert!(
+        response.coverage.truncated_commits_considered >= 1,
+        "a capped semantic delta must be counted in when coverage: {:#?}",
+        response.coverage
+    );
+    assert!(response
+        .coverage
+        .notes
+        .iter()
+        .any(|note| note.contains("truncated cached change lists")));
+}

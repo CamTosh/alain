@@ -148,6 +148,9 @@ deltas of changed declarations, fields and conditions (at most 100 declarations
 and 100 conditions per commit, with exact counts and a truncation flag), not a
 complete graph per commit. It is built only for the commits a query needs, so a
 path-scoped query on a large history does not parse the whole repository.
+`when` reports considered commits whose stored lists were capped as
+`coverage.truncated_commits_considered`, because matching events can be missing
+from those commits.
 
 - `--path FILE` follows that file's history, its rename aliases and a bounded set
   of cross-file move sources. Missing commits are semantically diffed and saved
@@ -157,9 +160,10 @@ path-scoped query on a large history does not parse the whole repository.
   file-change lists in `.alain/history.bin`.
 - Without `--path`, the query searches only commits already in the cache.
   `--all` explicitly indexes every commit in the history index and can be slow.
-  Full `--all` indexing has not been benchmarked end to end; the published
-  semantic-history measurements cover path-scoped builds and cached no-path
-  queries. Prefer `--path` when you know the file.
+  The full calibration in [benchmarks.md](benchmarks.md#full-semantic-history-calibration)
+  reached 155,911 of 157,610 commits (98.9%) and did not complete; it is a
+  partial measurement blocked in cdiff condition diffing, not a proved full
+  pass. Prefer `--path` when you know the file.
 - A history index is required. If it is missing, `when` returns an actionable
   error.
 - A semantic cache that is unreadable or from an old format is reported as

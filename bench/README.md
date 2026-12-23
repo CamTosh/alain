@@ -31,6 +31,26 @@ python3 bench/generate_synthetic.py /tmp/alain-1m 1000
   --query computeScore_500_1 --task "update computeScore_500_1" --json
 ```
 
+## Full semantic-history calibration (implemented)
+
+`alain when --all` is measured as a cold full pass, not extrapolated from a
+path-scoped cache. Start from a format-3 history index and no
+`.alain/semantics.json`, then run:
+
+```bash
+cargo build --release -p alain
+./bench/semantic_history_calibration.sh <monorepo> "<representative condition>" \
+  /tmp/alain-semantic-calibration
+```
+
+The query and repository path are arguments; they are never written to the
+repository. The script records the JSON response, the rate-limited progress
+trace and `/usr/bin/time -l` (macOS; `-v` on Linux) into the output directory
+outside the repository. `--all --limit 0` is deliberate: every history commit
+is indexed and no event list is capped by the query limit. See
+[../docs/benchmarks.md](../docs/benchmarks.md#full-semantic-history-calibration)
+for the measured numbers and the warm and incremental commands.
+
 ## Macro and quality (next gate, v0.2)
 
 The product proof is an agent, not a microbenchmark. The macro harness will run

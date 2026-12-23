@@ -44,3 +44,4 @@ never evidence, and evidence never changes because an item scores well.
 | 28 | Field add, type change and rename | One field chain links all three; introduction is the add | `field_history_follows_add_type_change_and_rename` |
 | 29 | No path without `--all` | Only cached commits are searched; coverage states the partial scope | `no_path_only_searches_the_cache_unless_all_is_requested` |
 | 30 | A shallow clone | Introductions at the shallow edge are `unknown`, with a shallow-history note | `shallow_history_marks_introduction_unknown` |
+| 31 | A commit with more changed conditions than the per-commit cache cap | Coverage counts the truncated commit and says matching events may be missing | `truncated_semantic_lists_are_explicit_in_when_coverage` |

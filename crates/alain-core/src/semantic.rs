@@ -240,6 +240,10 @@ pub struct WhenCoverage {
     pub commits_considered: usize,
     pub commits_processed: usize,
     pub commits_unavailable: usize,
+    /// Considered commits whose cached semantic delta was capped. Matching
+    /// events can be missing from such a commit; the cap is 100 conditions and
+    /// 100 declarations per commit.
+    pub truncated_commits_considered: usize,
     pub merge_commits_skipped: usize,
     pub commits_without_pull_request: usize,
     /// The history index came from a shallow repository; an add at the shallow

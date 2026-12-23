@@ -967,6 +967,7 @@ pub fn when(
     let mut condition_files_unsupported = 0usize;
     let mut commits_unavailable = 0usize;
     let mut merge_commits_skipped = 0usize;
+    let mut truncated_commits_considered = 0usize;
     for commit in &considered_commits {
         let Some(delta) = store.commits.get(&commit.oid) else {
             continue;
@@ -975,6 +976,9 @@ pub fn when(
             "ok" => {}
             "merge_skipped" => merge_commits_skipped += 1,
             _ => commits_unavailable += 1,
+        }
+        if delta.lists_truncated {
+            truncated_commits_considered += 1;
         }
         if let Some(coverage) = &delta.condition_coverage {
             condition_files_unsupported += coverage.files_unsupported;
@@ -1255,6 +1259,11 @@ pub fn when(
             "{commits_unavailable} considered commit(s) could not be semantically compared and are counted as unknown."
         ));
     }
+    if truncated_commits_considered > 0 {
+        notes.push(format!(
+            "{truncated_commits_considered} considered commit(s) have truncated cached change lists; matching events may be missing. The cache stores at most 100 conditions and 100 declarations per commit."
+        ));
+    }
     if chains_without_introduction > 0 {
         notes.push(format!(
             "No introduction commit was found in the indexed history for {chains_without_introduction} matched chain(s); the earliest recorded event is shown."
@@ -1327,6 +1336,7 @@ pub fn when(
         commits_considered: considered_indices.len(),
         commits_processed: processed_this_call,
         commits_unavailable,
+        truncated_commits_considered,
         merge_commits_skipped,
         commits_without_pull_request,
         shallow_history,
