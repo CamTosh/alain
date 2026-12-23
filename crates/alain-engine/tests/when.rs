@@ -498,3 +498,48 @@ fn no_path_only_searches_the_cache_unless_all_is_requested() {
         .iter()
         .any(|event| event.commit.subject == "change threshold"));
 }
+
+#[test]
+fn shallow_history_marks_introduction_unknown() {
+    let source = init_repo();
+    let source_root = source.path();
+    write(source_root, "src/retry.ts", CONDITION_OLD);
+    commit(source_root, "base condition");
+    write(source_root, "src/retry.ts", CONDITION_NEW);
+    commit(source_root, "change threshold");
+
+    let clone_parent = TempDir::new().unwrap();
+    let clone_path = clone_parent.path().join("shallow");
+    let url = format!("file://{}", source_root.display());
+    let output = Command::new("git")
+        .args(["clone", "-q", "--depth", "1", &url])
+        .arg(&clone_path)
+        .output()
+        .expect("git clone");
+    assert!(
+        output.status.success(),
+        "shallow clone failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let repo = Repo::open(&clone_path).unwrap();
+    repo.build_history_index(false).unwrap();
+    let response = repo
+        .when("a > 2", Some("src/retry.ts"), 100, false)
+        .unwrap();
+    assert!(response.coverage.shallow_history);
+    assert_eq!(response.introductions.len(), 1);
+    assert_eq!(
+        response.introductions[0].evidence,
+        EvidenceStrength::Unknown
+    );
+    assert!(response.introductions[0]
+        .match_evidence
+        .iter()
+        .any(|token| token == "shallow_history"));
+    assert!(response
+        .coverage
+        .notes
+        .iter()
+        .any(|note| note.contains("shallow")));
+}

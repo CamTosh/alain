@@ -799,6 +799,10 @@ pub fn when(
     let query_path = path
         .map(|path| resolve_history_path(root, path))
         .transpose()?;
+    let shallow_history = history
+        .warnings
+        .iter()
+        .any(|warning| warning.to_ascii_lowercase().contains("shallow"));
     let rename_map = build_rename_map(history);
     let history_order: HashMap<String, usize> = history
         .commits
@@ -1176,6 +1180,24 @@ pub fn when(
     introductions.sort_by(|left, right| {
         event_order_key(left, &history_order).cmp(&event_order_key(right, &history_order))
     });
+    if shallow_history {
+        for event in events.iter_mut().chain(introductions.iter_mut()) {
+            if event.introduced {
+                event.evidence = EvidenceStrength::Unknown;
+                if !event
+                    .match_evidence
+                    .iter()
+                    .any(|token| token == "shallow_history")
+                {
+                    event.match_evidence.push("shallow_history".to_string());
+                }
+            }
+        }
+        notes.push(
+            "The history index reports a shallow repository; an add at the shallow edge may not be the true introduction, so introduction evidence is unknown."
+                .to_string(),
+        );
+    }
 
     let events_without_pr = events
         .iter()
@@ -1333,6 +1355,7 @@ pub fn when(
         commits_unavailable,
         merge_commits_skipped,
         commits_without_pull_request,
+        shallow_history,
         condition_languages: condition_languages.into_iter().collect(),
         condition_files_unsupported,
         event_limit: limit,

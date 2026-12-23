@@ -19,7 +19,7 @@
 - Merge commits are skipped semantically so merged changes are attributed to the
   branch commit once; squash commits are ordinary commits. Semantic cache reads
   are local and offline; `--fetch-prs` remains the only history network opt-in.
-- Added 12 `when` tests, adversarial gates 19–29, `alain when` to the protocol
+- Added 13 `when` tests, adversarial gates 19–30, `alain when` to the protocol
   and README, and measured scale/coverage on the large monorepo (see
   [docs/benchmarks.md](docs/benchmarks.md) and [docs/history.md](docs/history.md)).
 - Added qualified names to changed symbols so field/member identity does not

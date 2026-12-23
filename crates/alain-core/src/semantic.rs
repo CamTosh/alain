@@ -242,6 +242,9 @@ pub struct WhenCoverage {
     pub commits_unavailable: usize,
     pub merge_commits_skipped: usize,
     pub commits_without_pull_request: usize,
+    /// The history index came from a shallow repository; an add at the shallow
+    /// edge is not proof of the true introduction.
+    pub shallow_history: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_languages: Vec<String>,
     pub condition_files_unsupported: usize,

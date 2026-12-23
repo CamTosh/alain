@@ -358,8 +358,10 @@ Response (`WhenResponse`):
 - `coverage` (`WhenCoverage`): whether the history/semantic cache was used,
   whether it was rebuilt and saved, history/semantic/considered/processed
   counts, unavailable commits, skipped merge commits, commits without PR
-  metadata, observed condition languages, unsupported condition files, event
-  limit/truncation and notes. Missing history index is an error; missing
+  metadata, shallow-history flag, observed condition languages, unsupported
+  condition files, event limit/truncation and notes. A shallow history marks
+  introduction evidence `unknown` at the shallow edge instead of claiming a
+  certain introduction. Missing history index is an error; missing
   semantic cache is built for the queried commits; a cache that exists but is
   unreadable/old is reported as rebuilt, never silently current.
 
