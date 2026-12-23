@@ -153,7 +153,8 @@ work on every data command.
   identities, unsupported condition languages and missing metadata as unknown.
   Merge commits are skipped semantically so merged changes are attributed to
   the branch commit once. `--path` indexes one file's history; `--all` indexes
-  the rest; the default does neither.
+  the rest; the default does neither. Full `--all` indexing has not been
+  benchmarked end to end and can be slow; prefer `--path` when you know the file.
 - PR metadata, descriptions and review comments come from local refs, commit
   subjects and the optional history index. `--fetch-prs` is the explicit GitHub
   sync.

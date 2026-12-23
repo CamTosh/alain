@@ -85,6 +85,10 @@ success and false negatives on 20 real tasks) is not implemented. The
 `bench/README.md` describes the planned design. Until then, Alain makes no
 agent-level token or latency claim.
 
+Full `alain when --all` semantic-history indexing has not been benchmarked end
+to end. The semantic-history numbers below cover path-scoped builds and cached
+no-path queries only; do not extrapolate `--all` from the 893 cached commits.
+
 ## Real-project trial
 
 One real production repository, run in place on 2026-12-22:

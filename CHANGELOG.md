@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 — 2026-12-23
 
 - Added `alain when <condition|field>` and the MCP `when` tool: an incremental
   semantic history cache (`.alain/semantics.json`) records bounded per-commit
@@ -69,6 +69,19 @@
 - Added 12 adversarial evidence gates in
   [docs/adversarial.md](docs/adversarial.md), covering collisions, lexical
   comment/string hits, inferred PRs, unknown coverage and absent ownership.
+
+### Known boundaries
+
+- Condition extraction is TypeScript/JavaScript/TSX-only. Other languages are
+  reported as unsupported in `condition_coverage` and
+  `coverage.condition_files_unsupported`; an empty condition list is not proof
+  that no condition changed.
+- Merge commits are skipped semantically, so a change introduced on a merged
+  branch is attributed to the branch commit once. Squash commits are ordinary
+  commits.
+- Full `when --all` indexing has not been benchmarked end to end. Only
+  path-scoped builds and cached no-path queries have published measurements;
+  `--all` can be slow and should be run deliberately.
 
 ## v0.1.0 — 2026-12-22
 

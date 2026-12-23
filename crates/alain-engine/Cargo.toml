@@ -20,7 +20,7 @@ sd-engine = "0.3.3"
 sd-git = "0.3.3"
 sd-lang = "0.3.3"
 globset.workspace = true
-alain-core = { version = "0.1.0", path = "../alain-core" }
+alain-core = { version = "0.2.0", path = "../alain-core" }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

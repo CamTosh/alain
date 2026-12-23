@@ -148,6 +148,9 @@ path-scoped query on a large history does not parse the whole repository.
   incrementally; a warm query processes no commits.
 - Without `--path`, the query searches only commits already in the cache.
   `--all` explicitly indexes every commit in the history index and can be slow.
+  Full `--all` indexing has not been benchmarked end to end; the published
+  semantic-history measurements cover path-scoped builds and cached no-path
+  queries. Prefer `--path` when you know the file.
 - A history index is required. If it is missing, `when` returns an actionable
   error.
 - A semantic cache that is unreadable or from an old format is reported as

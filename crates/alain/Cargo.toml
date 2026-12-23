@@ -18,8 +18,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-alain-core = { version = "0.1.0", path = "../alain-core" }
-alain-engine = { version = "0.1.0", path = "../alain-engine" }
+alain-core = { version = "0.2.0", path = "../alain-core" }
+alain-engine = { version = "0.2.0", path = "../alain-engine" }
 notify.workspace = true
 rayon.workspace = true
 serde.workspace = true
