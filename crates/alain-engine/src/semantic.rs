@@ -926,6 +926,11 @@ pub fn when(
     }
 
     if let Some(query_path) = &query_path {
+        if considered_oids.is_empty() {
+            notes.push(format!(
+                "No commit in the history index touches `{query_path}` or its rename aliases."
+            ));
+        }
         if considered_paths.len() > 1 {
             notes.push(format!(
                 "Resolved {} historical path alias(es) from renames for `{query_path}`.",
@@ -1198,6 +1203,12 @@ pub fn when(
         1 => "substring",
         _ => "none",
     };
+    if best_mode == 0 {
+        notes.push(
+            "No condition expression or declaration/field name in the considered commits matched the query."
+                .to_string(),
+        );
+    }
 
     let mut owners: Vec<alain_core::OwnersResponse> = Vec::new();
     if let Some(query_path) = &query_path {
